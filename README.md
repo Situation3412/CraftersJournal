@@ -5,7 +5,7 @@ A World of Warcraft: Forever addon to **level every profession the cheapest way*
 - Cheapest route from your current skill to the cap, step by step, with real Auction House prices.
 - Trainers by rank, with a waypoint to the nearest one.
 - Every recipe of each profession: which you know, which you can learn now, and where to get the rest.
-- English and Spanish.
+- In English, Spanish, German, French and Russian (texts, recipes and items, with the game's own names). It follows the game's language; the language selector in the header changes it.
 - AH prices come from a full scan of the Auction House: the Scan button requests it. Auctionator is optional: with it, the Scan button starts Auctionator's full scan (one scan for both addons) and the Investments tab uses its price history. The "Scan mode" option (General) picks Auctionator or Crafter's Journal: with Crafter's Journal, the addon scans and uses only its own data even with Auctionator installed.
 
 Download it from CurseForge (link coming soon).
