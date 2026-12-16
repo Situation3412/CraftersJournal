@@ -2,6 +2,8 @@
 ## Title: Crafter's Journal
 ## Notes: The cheapest way to level every profession and your full recipe collection, with where to get each recipe.
 ## Notes-esES: La forma más barata de subir cada profesión y tu colección de recetas, con dónde conseguir cada una.
+## Notes-deDE: Der günstigste Weg, jeden Beruf zu leveln und deine Rezeptsammlung zu vervollständigen, mit Fundort für jedes Rezept.
+## Notes-frFR: Le moyen le moins cher de monter chaque métier et de compléter votre collection de recettes, avec où obtenir chacune.
 ## Notes-ruRU: Самый дешёвый способ прокачать каждую профессию и собрать все рецепты, с указанием, где взять каждый.
 ## Author: Bruno
 ## Version: @project-version@
