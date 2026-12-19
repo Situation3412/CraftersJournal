@@ -6,6 +6,7 @@
 - **Make money: your professions as filters.** Your profession icons are under the page title: click one to turn it off (grey) so Make money leaves it out, click again to turn it back on.
 - **Make money: why a recipe isn't suggested.** The new "Your recipes, most to least profitable" section lists every recipe you know outside the batch with what one craft makes and a short reason: it loses money, it doesn't reach your minimum, it isn't profitable at usual prices, the market says avoid... and, when the item is far below its usual price today, both prices (for example a flask at 19g 95s that usually sells for 37g). It replaces "More profitable options" and "Profitable but the alerts say avoid"; recipes that can go into the batch keep their + button.
 - **Farming: rare drops count.** Items that dropped only a few times now count in your gold per hour (they're still marked as rare, with how much of the total they make up), and your sessions keep each item's vendor price, so grey and vendor items from dungeon runs are valued right.
+- **Farming: price per item.** "What drops" and the run table have a Price column with what each item is worth.
 
 ## 0.79.1
 
