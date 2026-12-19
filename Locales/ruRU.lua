@@ -627,6 +627,7 @@ ES.Locales.ru = {
   ["lo que sigue se aprende de pergaminos de vendedor (actívalos con su icono) que no están en la AH: %s"] = "дальше нужны рецепты торговцев (включите их значком), которых нет на аукционе: %s",
   ["lo que sigue se aprende de pergaminos que no vende ningún vendedor ni están en la AH: %s"] = "далее идут рецепты со свитков, которых нет у торговцев и на аукционе: %s",
   ["lo que sigue pide más reputación: %s"] = "далее требуется более высокая репутация: %s",
+  ["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"] = "вы убрали из маршрута следующие рецепты (нажмите строку ниже, чтобы вернуть их): %s",
   ["lo que sigue es de una especialización que no tienes: %s"] = "далее идут рецепты другой специализации: %s",
   ["lo que sigue se compra con Merchant's Favor (actívalo con su icono): %s"] = "далее рецепты за Торговое обязательство (включите иконкой фильтра): %s",
   ["Amarilla desde %d · verde desde %d · gris desde %d"] = "Жёлтый с %d - зелёный с %d - серый с %d",

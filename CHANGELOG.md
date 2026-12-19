@@ -1,5 +1,9 @@
 # Crafter's Journal
 
+## 0.80.3
+
+- **Route: getting back removed recipes.** If you removed recipes with the ✕ until none were left for your level, the route went empty and the "Recipes removed from the route" row (the one that brings them all back, and with them your original, cheapest route) disappeared, leaving no way back. That row now shows on an empty route too, and the message says the route is empty because of the recipes you removed, instead of blaming a specialization you don't have.
+
 ## 0.80.2
 
 - **Auction House: no more constant price checks.** With the Auction House open, the "Sell on the AH" window kept checking every row's current price every 15 seconds for as long as you stayed there, which kept the Auction House busy: the Create Auction button (the game's and Auctionator's) kept greying out and coming back, and the sell view kept refreshing its prices. Each row now checks its price once when you open the Auction House, and again only when you hover over it or click it, so a click still posts at a price from seconds ago.

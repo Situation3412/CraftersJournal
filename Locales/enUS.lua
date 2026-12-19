@@ -627,6 +627,7 @@ ES.Locales.en = {
   ["lo que sigue se aprende de pergaminos de vendedor (actívalos con su icono) que no están en la AH: %s"] = "what comes next is learned from vendor patterns (turn them on with their icon) that are not on the AH: %s",
   ["lo que sigue se aprende de pergaminos que no vende ningún vendedor ni están en la AH: %s"] = "what comes next is learned from recipe scrolls no vendor sells and that are not on the AH: %s",
   ["lo que sigue pide más reputación: %s"] = "what comes next needs more reputation: %s",
+  ["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"] = "you removed what comes next from the route (click the row below to bring it back): %s",
   ["lo que sigue es de una especialización que no tienes: %s"] = "what comes next belongs to a specialization you don't have: %s",
   ["lo que sigue se compra con Merchant's Favor (actívalo con su icono): %s"] = "what comes next is bought with Merchant's Favor (turn it on with its icon): %s",
   ["Amarilla desde %d · verde desde %d · gris desde %d"] = "Yellow from %d · green from %d · grey from %d",

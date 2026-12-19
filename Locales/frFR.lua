@@ -627,6 +627,7 @@ ES.Locales.fr = {
   ["lo que sigue se aprende de pergaminos de vendedor (actívalos con su icono) que no están en la AH: %s"] = "la suite s'apprend avec des recettes de marchand (activez-les avec leur icône) qui ne sont pas à l'HV : %s",
   ["lo que sigue se aprende de pergaminos que no vende ningún vendedor ni están en la AH: %s"] = "la suite s'apprend avec des recettes qu'aucun marchand ne vend et qui ne sont pas à l'HV : %s",
   ["lo que sigue pide más reputación: %s"] = "la suite demande plus de réputation : %s",
+  ["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"] = "vous avez retiré la suite du parcours (cliquez sur la ligne ci-dessous pour la récupérer) : %s",
   ["lo que sigue es de una especialización que no tienes: %s"] = "la suite relève d'une spécialisation que vous n'avez pas : %s",
   ["lo que sigue se compra con Merchant's Favor (actívalo con su icono): %s"] = "la suite s'achète avec Merchant's Favor (activez-le avec son icône) : %s",
   ["Amarilla desde %d · verde desde %d · gris desde %d"] = "Jaune dès %d · vert dès %d · gris dès %d",

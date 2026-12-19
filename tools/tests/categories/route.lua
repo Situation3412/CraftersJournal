@@ -3137,6 +3137,41 @@ test("recuperar recetas quitadas: la ruta se rehace desde la de antes de quitarl
   expect_eq(page.plan.steps[1].id, first, "primer paso tras recuperarla")
 end, { boot = false })
 
+-- Reporte de Discord (0.80.0, Peletería en 225): quitando recetas con la ✕ una y otra vez
+-- la ruta se quedó vacía, decía «especialización que no tienes» y no había forma de
+-- volver: la fila de recetas quitadas solo salía con pasos. Ahora sale con la ruta vacía y
+-- el aviso dice que es por lo quitado
+test("ruta vacía por quitar recetas con la X: dice por qué y deja recuperarlas", function()
+  Boot("scan")
+  SKILLS[ES.Data.Tailoring.skillLine] = { 150, 300 }
+  OpenPage("Tailoring")
+  local page = ProfessionPage("Tailoring")
+  page.toBox._text = "225"
+  page.toBox._scripts.OnEnterPressed(page.toBox)
+  RunTimers()
+  expect(#page.plan.steps > 0, "sin quitar nada la ruta de prueba ya está vacía")
+  -- Quitar todas las que dan puntos a 150 (lo que hizo el jugador, ✕ a ✕)
+  local settings = ES.db.prof.Tailoring
+  settings.excluded = {}
+  for id, r in pairs(ES.Data.Tailoring.recipes) do
+    if r.t and r.t[4] > 150 and (r.train or r.t[1] or 1) <= 150 then settings.excluded[id] = true end
+  end
+  ES:StopRoute("Tailoring")
+  ES:CalculatePlan(page)
+  RunTimers()
+  expect_eq(#page.plan.steps, 0, "pasos con todo quitado")
+  local status = Plain(page.status:GetText())
+  local want = Plain(ES.L["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"]):gsub("%%s.*", "")
+  expect(status:find(want, 1, true), "el aviso no dice que es por lo quitado: %s", status)
+  local restore
+  for _, l in ipairs(page.lines or {}) do if l.excludedRow then restore = l end end
+  expect(restore, "con la ruta vacía no está la fila para recuperar las recetas quitadas")
+  restore.onClick()
+  RunTimers()
+  expect(settings.excluded == nil, "las recetas siguen quitadas tras pulsar la fila")
+  expect(#page.plan.steps > 0, "tras recuperarlas la ruta sigue vacía")
+end, { boot = false })
+
 -- openspec row-text-cuts y buy-made-hint: la fila «Fabrica N× Bolt» dice cuántas y lo que
 -- tienes, sin el porqué ni el margen (al tooltip; se cortaba: «no materials: keep going
 -- with the step, they're bought with the next batch · 208 in total (48 extra) · you have

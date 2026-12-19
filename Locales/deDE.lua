@@ -627,6 +627,7 @@ ES.Locales.de = {
   ["lo que sigue se aprende de pergaminos de vendedor (actívalos con su icono) que no están en la AH: %s"] = "das Nächste lernt man aus Händlerrezepten (schalte sie mit ihrem Symbol ein), die nicht im AH sind: %s",
   ["lo que sigue se aprende de pergaminos que no vende ningún vendedor ni están en la AH: %s"] = "das Nächste lernt man aus Rezepten, die kein Händler verkauft und die nicht im AH sind: %s",
   ["lo que sigue pide más reputación: %s"] = "das Nächste erfordert mehr Ruf: %s",
+  ["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"] = "du hast das Nächste aus der Route entfernt (klicke auf die Zeile unten, um es zurückzuholen): %s",
   ["lo que sigue es de una especialización que no tienes: %s"] = "das Nächste gehört zu einer Spezialisierung, die du nicht hast: %s",
   ["lo que sigue se compra con Merchant's Favor (actívalo con su icono): %s"] = "das Nächste kauft man mit Merchant's Favor (über sein Symbol einschalten): %s",
   ["Amarilla desde %d · verde desde %d · gris desde %d"] = "Gelb ab %d · grün ab %d · grau ab %d",

@@ -1047,7 +1047,8 @@ end
 -- Tooltips
 ---------------------------------------------------------------------------
 -- Por qué se para un plan, en una frase
-local function StopReason(plan)
+-- settings: los de la profesión (ES.db.prof), para decir si es por lo quitado con la ✕
+local function StopReason(plan, settings)
   local short, missing = {}, 0
   for itemID in pairs(plan.shortSupply) do
     short[#short + 1] = (ItemLabel(itemID, L["objeto "] .. itemID))
@@ -1068,7 +1069,7 @@ local function StopReason(plan)
   -- botín; antes solo decía "no hay más recetas de instructor" y parecía un fallo)
   local data, s = plan.ctx and plan.ctx.data, plan.stoppedAt
   if data and s then
-    local why = { scroll = {}, rep = {}, spec = {}, favor = {}, vendor = {}, ah = {} }
+    local why = { excluded = {}, scroll = {}, rep = {}, spec = {}, favor = {}, vendor = {}, ah = {} }
     local opts = plan.ctx.opts or {}
     -- (un pergamino cuenta solo si de verdad no hay de dónde sacarlo: ni vendedor, ni
     -- misión, ni la AH)
@@ -1089,7 +1090,11 @@ local function StopReason(plan)
     end
     for id, r in pairs(data.recipes) do
       local level = r.train or (r.t and r.t[1]) or 1
-      if r.t and r.t[4] > s and level <= s and not r.gone and not ES:IsRecipeKnown(id) then
+      if r.t and r.t[4] > s and level <= s and not r.gone and settings and settings.excluded and settings.excluded[id] then
+        -- Quitada por ti con la ✕ (aunque la sepas): es lo primero que se dice, con la
+        -- fila para recuperarla (reporte de Discord, 0.80.0: decía «especialización»)
+        table.insert(why.excluded, r.name)
+      elseif r.t and r.t[4] > s and level <= s and not r.gone and not ES:IsRecipeKnown(id) then
         local kind = (r.rep and not ES:RepMet(r.rep) and "rep")
           or (r.spec and not ES:HasSpecialization(r.spec) and "spec")
           or (r.favor and not opts.useFavor and "favor")
@@ -1103,7 +1108,9 @@ local function StopReason(plan)
       for i = 1, math.min(3, #list) do shown[i] = list[i] end
       return table.concat(shown, ", ") .. (#list > 3 and ", …" or "")
     end
-    if #why.ah > 0 then
+    if #why.excluded > 0 then
+      return string.format(L["quitaste de la ruta lo que sigue (pulsa la fila de abajo para recuperarlo): %s"], Names(why.excluded))
+    elseif #why.ah > 0 then
       return string.format(L["lo que sigue se aprende de pergaminos que están en la AH (actívalos con su icono): %s"], Names(why.ah))
     elseif #why.vendor > 0 then
       return string.format(L["lo que sigue se aprende de pergaminos de vendedor (actívalos con su icono) que no están en la AH: %s"], Names(why.vendor))
@@ -4754,6 +4761,57 @@ local function AddBuyModeRows(lines, page, locked, plan)
   InsertBuyBlock(lines, BuyBlock(page, plan, locked, ok and buy and buy.phase or nil))
 end
 
+-- Fila "Recetas quitadas de la ruta: N" (✕ de recetas, materiales que compras hechos y
+-- avisos descartados): clic para volver a ponerlas todas. nil si no hay nada quitado.
+-- También sale con la ruta vacía: quitando recetas con la ✕ se puede llegar a no tener
+-- ninguna para tu nivel, y sin esta fila no había forma de volver (reporte de Discord,
+-- 0.80.0: Peletería en 225 bloqueada)
+local function ExcludedRow(page)
+  local settings = ES.db.prof[page.profKey]
+  local excluded = {}
+  for id in pairs(settings.excluded or {}) do
+    local r = page.data.recipes[id]
+    if r then excluded[#excluded + 1] = r.name end
+  end
+  -- Y los materiales que no quieres fabricar (se compran hechos)
+  for itemID in pairs(settings.noCraft or {}) do
+    excluded[#excluded + 1] = string.format(L["Fabricar %s (se compra hecho)"], (ItemLabel(itemID, L["Objeto "] .. itemID)))
+  end
+  -- Y los avisos "Con lo que llevas" descartados con su ✕ (no cambian la ruta)
+  local onlyNotes = #excluded == 0
+  for id in pairs(settings.dismissedNotes or {}) do
+    local r = page.data.recipes[id]
+    if r then excluded[#excluded + 1] = string.format(L["Aviso: %s con lo que llevas"], r.name) end
+  end
+  if #excluded == 0 then return nil end
+  table.sort(excluded)
+  return {
+    excludedRow = true,
+    icon = "Interface\\Buttons\\UI-RefreshButton", iconSize = 16, -- textura de 16 px: más grande se pixela
+    -- Solo avisos descartados: la ruta es la misma, el título no dice que se quitó nada
+    title = string.format(onlyNotes and L["Avisos ocultos: %d"] or L["Recetas quitadas de la ruta: %d"], #excluded),
+    sub = L["Clic para volver a tenerlas en cuenta"],
+    onClick = function()
+      settings.excluded, settings.noCraft, settings.dismissedNotes = nil, nil, nil
+      -- Solo avisos descartados: la ruta no cambia, basta con repintar
+      if onlyNotes then ES:RenderPlan(page) return end
+      -- (la búsqueda, desde la ruta de antes de quitarlas; si no se sabe, desde cero)
+      ES.lastRoutes[page.profKey] = ES.routeBeforeExclude[page.profKey] or nil
+      ES.routeBeforeExclude[page.profKey] = nil
+      settings.lastRoute = nil
+      ES:StopRoute(page.profKey)
+      ES:CalculatePlan(page)
+    end,
+    tooltip = function(row)
+      GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(L["Quitadas de la ruta"])
+      for _, name in ipairs(excluded) do GameTooltip:AddLine(name, 0.8, 0.8, 0.8) end
+      GameTooltip:AddLine(L["Clic para volver a tenerlas en cuenta"], 0.5, 0.8, 1)
+      GameTooltip:Show()
+    end,
+  }
+end
+
 -- opts.buy: con las filas de compra (solo el asistente; ver AddBuyLines)
 local function RouteLines(plan, page, opts)
   local lines = {}
@@ -5898,23 +5956,7 @@ local function RouteLines(plan, page, opts)
     AddBuyModeRows(lines, page, locked, plan)
   end
   if plan.stoppedAt then
-    lines[#lines + 1] = { title = ORANGE .. L["El plan se queda en "] .. plan.stoppedAt .. "|r", sub = StopReason(plan) }
-  end
-  -- Recetas quitadas con la ✕: clic para volver a ponerlas todas
-  local excluded = {}
-  for id in pairs(settings.excluded or {}) do
-    local r = page.data.recipes[id]
-    if r then excluded[#excluded + 1] = r.name end
-  end
-  -- Y los materiales que no quieres fabricar (se compran hechos)
-  for itemID in pairs(settings.noCraft or {}) do
-    excluded[#excluded + 1] = string.format(L["Fabricar %s (se compra hecho)"], (ItemLabel(itemID, L["Objeto "] .. itemID)))
-  end
-  -- Y los avisos "Con lo que llevas" descartados con su ✕ (no cambian la ruta)
-  local onlyNotes = #excluded == 0
-  for id in pairs(settings.dismissedNotes or {}) do
-    local r = page.data.recipes[id]
-    if r then excluded[#excluded + 1] = string.format(L["Aviso: %s con lo que llevas"], r.name) end
+    lines[#lines + 1] = { title = ORANGE .. L["El plan se queda en "] .. plan.stoppedAt .. "|r", sub = StopReason(plan, ES.db.prof[page.profKey]) }
   end
   -- Con "usar lo de las bolsas": receta que podrías hacer con lo que llevas y la ruta no
   -- usa (las de avisos descartados, no: se mira la siguiente)
@@ -5936,34 +5978,8 @@ local function RouteLines(plan, page, opts)
     end
   end
   -- Arriba del todo (Bruno: «abajo nunca nadie la encuentra»), encima del bloque de compra
-  if #excluded > 0 then
-    table.sort(excluded)
-    table.insert(lines, 1, {
-      excludedRow = true,
-      icon = "Interface\\Buttons\\UI-RefreshButton", iconSize = 16, -- textura de 16 px: más grande se pixela
-      -- Solo avisos descartados: la ruta es la misma, el título no dice que se quitó nada
-      title = string.format(onlyNotes and L["Avisos ocultos: %d"] or L["Recetas quitadas de la ruta: %d"], #excluded),
-      sub = L["Clic para volver a tenerlas en cuenta"],
-      onClick = function()
-        settings.excluded, settings.noCraft, settings.dismissedNotes = nil, nil, nil
-        -- Solo avisos descartados: la ruta no cambia, basta con repintar
-        if onlyNotes then ES:RenderPlan(page) return end
-        -- (la búsqueda, desde la ruta de antes de quitarlas; si no se sabe, desde cero)
-        ES.lastRoutes[page.profKey] = ES.routeBeforeExclude[page.profKey] or nil
-        ES.routeBeforeExclude[page.profKey] = nil
-        settings.lastRoute = nil
-        ES:StopRoute(page.profKey)
-        ES:CalculatePlan(page)
-      end,
-      tooltip = function(row)
-        GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-        GameTooltip:AddLine(L["Quitadas de la ruta"])
-        for _, name in ipairs(excluded) do GameTooltip:AddLine(name, 0.8, 0.8, 0.8) end
-        GameTooltip:AddLine(L["Clic para volver a tenerlas en cuenta"], 0.5, 0.8, 1)
-        GameTooltip:Show()
-      end,
-    })
-  end
+  local excludedRow = ExcludedRow(page)
+  if excludedRow then table.insert(lines, 1, excludedRow) end
   lines[#lines + 1] = { total = true, title = L["Total"], value = Signed(plan.net),
     sub = string.format(L["Subir de %d a %d"], plan.from, plan.reached)
       .. (routeSecs > 0 and (ES.SEP .. string.format(L["%s fabricando"], Duration(routeSecs))) or "") }
@@ -6806,9 +6822,9 @@ function ES:RenderPlan(page)
   elseif not plan then
     status = GREEN .. L["Ya estás en el objetivo. Sube el objetivo para ver la ruta.|r"]
   elseif #plan.steps == 0 then
-    status = ORANGE .. L["No se puede subir desde "] .. plan.from .. ": " .. StopReason(plan) .. ".|r" .. AttemptHint(page, plan)
+    status = ORANGE .. L["No se puede subir desde "] .. plan.from .. ": " .. StopReason(plan, ES.db.prof[page.profKey]) .. ".|r" .. AttemptHint(page, plan)
   elseif plan.stoppedAt then
-    status = ORANGE .. L["Con recetas de instructor el plan llega hasta "] .. plan.stoppedAt .. ": " .. StopReason(plan) .. ".|r" .. AttemptHint(page, plan)
+    status = ORANGE .. L["Con recetas de instructor el plan llega hasta "] .. plan.stoppedAt .. ": " .. StopReason(plan, ES.db.prof[page.profKey]) .. ".|r" .. AttemptHint(page, plan)
   elseif not plan.scanTime then
     status = ORANGE .. L["Sin escaneo de la AH: solo precios de vendedor. Escanea para un coste real.|r"]
   else
@@ -6892,6 +6908,11 @@ function ES:RenderPlan(page)
       local better = BetterLine(page)
       if better then table.insert(lines, 1, better) end
     end
+  elseif plan then
+    -- Ruta vacía: si es por lo quitado con la ✕, la fila para recuperarlo (si no, no
+    -- había forma de volver a la ruta)
+    local row = ExcludedRow(page)
+    if row then lines = { row } end
   end
   page.lines = lines
   page.empty:SetText(#lines == 0 and (plan and #plan.steps > 0 and L["Nada que mostrar en esta vista."] or "") or "")
