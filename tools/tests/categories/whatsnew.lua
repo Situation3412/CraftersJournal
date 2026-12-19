@@ -456,7 +456,9 @@ test("instalación nueva con la app, con el aviso oculto o con las novedades apa
 end, { state = "empty" })
 
 test("quien ya tenía el addon ve la tarjeta de la app la primera de las novedades", function()
-  expect(ES.WHATS_NEW[1].items[1] == ES.APP_HINT, "la primera novedad de la última versión no es la de la app")
+  -- (la de la 0.79.0, la que la estrenó: las versiones siguientes traen sus propias novedades)
+  local notes = Notes("0.79.0")
+  expect(notes and notes.items[1] == ES.APP_HINT, "la primera novedad de la 0.79.0 no es la de la app")
 end)
 
 test("«no volver a mostrar» y la opción la apagan", function()

@@ -1884,3 +1884,159 @@ test("barra por fila: con aire, bajo el texto y dentro de la fila (lote de hoy y
   -- Las demás listas no cambian de alto
   expect_eq(ES.UI.ROW_HEIGHT, 40, "alto de fila común")
 end, { state = "full" })
+
+
+---------------------------------------------------------------------------
+-- openspec earn-more-money (Bruno 19-12: «22g para ganar 5g» y los frascos que no salen)
+---------------------------------------------------------------------------
+
+-- 1. Cuántas por línea: con lo que se vende al día, más de 10 (hasta SOLD_MAX y el 30% de lo
+-- que hay a la venta). Antes, 10 fijas aunque se vendieran cientos al día
+test("lote por ventas: con lo que se vende al día pasa de 10 fabricaciones", function()
+  local function B(gone, quantity, listings, verdict, known)
+    local idea = { sellWhere = "ah", verdict = verdict or "good",
+      signals = { demand = { known = false }, stuck = { known = known ~= false, gone = gone } } }
+    return ES.Earn.Batch(idea, { quantity = quantity, listings = listings, qty = 1 })
+  end
+  expect_eq((B(nil, 400, 40)), 10, "sin ventas sabidas: el tope de siempre")
+  -- 200 subastas baratas al día de 10 uds: ~2000 al día; un cuarto, 500; el tope, SOLD_MAX
+  local n, why = B(200, 400, 40)
+  expect_eq(n, ES.Earn.SOLD_MAX, "con ~2000 vendidas al día")
+  expect(why and why:find("2000", 1, true), "no dice cuántas se venden: %s", tostring(why))
+  expect_eq((B(200, 60, 6)), 18, "nunca más del 30% de lo que hay a la venta (60)")
+  expect_eq((B(2, 400, 40)), 10, "con poca venta (20 al día), como antes")
+  expect_eq((B(200, 400, 40, "watch")), 3, "«ojo»: unos pocos para probar")
+  expect_eq((B(200, 400, 40, "good", false)), 10, "sin bastantes escaneos: como antes")
+end)
+
+-- Recetas fáciles de las profesiones del personaje de prueba, todas con beneficio: un
+-- material barato y el producto caro. Devuelve cuántas
+local function ManyIdeas(n)
+  local done, used = 0, {}
+  for _, p in ipairs(ES.PROFESSIONS) do
+    local data = ES.Data[p.key]
+    if data and ES:GetProfessionSkill(data.skillLine) then
+      local ids = {}
+      for id in pairs(data.recipes) do ids[#ids + 1] = id end
+      table.sort(ids)
+      for _, id in ipairs(ids) do
+        local r = data.recipes[id]
+        if done < n and r.out and r.r and #r.r == 1 and not used[r.out[1]] and not used[r.r[1][1]]
+            and not ES.Planner.Cooldown(r, id) and not ES.Planner.NeedsStation(r, id) and (r.out[2] or 1) == 1 then
+          used[r.out[1]], used[r.r[1][1]] = true, true
+          SetPrice(r.r[1][1], 1, 5000)
+          SetPrice(r.out[1], 100000, 500)
+          KNOWN_SPELLS[id] = true
+          done = done + 1
+        end
+      end
+    end
+  end
+  return done
+end
+
+-- 2. Con tope, el lote no se para en 8 recetas mientras quede tope (con 8 baratas se
+-- quedaban 200g de 250g sin usar); sin tope, 8 como antes
+test("tope: el lote sigue pasadas las 8 recetas mientras quede tope", function()
+  local made = ManyIdeas(14)
+  expect(made >= 12, "solo %d recetas de prueba: la prueba no prueba nada", made)
+  ES.Earn.SetBudget(nil)
+  local res = Ideas()
+  expect(#res.ideas > 8, "solo %d ideas: la prueba no prueba nada", #res.ideas)
+  expect_eq(#res.batch, 8, "sin tope, recetas en el lote")
+  ES.Earn.SetBudget(1000000000)
+  res = Ideas()
+  expect(#res.batch > 8, "con un tope de sobra, el lote se para en %d recetas", #res.batch)
+  note("%d ideas: %d en el lote con tope", #res.ideas, #res.batch)
+  ES.Earn.SetBudget(nil)
+end, { state = "full" })
+
+-- 3. Los iconos de las profesiones en la cabecera: clic apaga (en gris) y la profesión deja
+-- de contar en Ganar dinero; otro clic la vuelve a encender
+test("profesiones: el icono de la cabecera apaga y enciende la profesión", function()
+  local res = Ideas()
+  local key = res.batch[1] and res.batch[1].profKey
+  if not expect(key and #res.allProfs >= 2, "sin lote o con una sola profesión: la prueba no prueba nada") then return end
+  OpenPage("money")
+  ES:RenderEarn()
+  local page = ES.earnPage
+  local icon
+  for _, b in ipairs(page.profIcons) do if b:IsShown() and b.key == key then icon = b end end
+  icon = expect(icon, "no hay icono de %s en la cabecera", key)
+  if not icon then return end
+  expect(icon.on, "encendida, el icono sale apagado")
+  icon._scripts.OnClick(icon)
+  expect(not ES.Earn.ProfOn(key) and not icon.on, "el clic no apaga %s", key)
+  res = ES.Earn:Ideas()
+  local function Has(list) for _, x in ipairs(list or {}) do if x.profKey == key then return true end end end
+  expect(not Has(res.batch) and not Has(res.ideas) and not Has(res.learnable) and not Has(res.ranking) and not Has(res.vendor),
+    "apagada, %s sigue dando ideas", key)
+  expect(not Has(ES.Earn:Cooldowns()), "apagada, sus enfriamientos siguen")
+  local inAll, inOn = false, false
+  for _, k in ipairs(res.allProfs) do if k == key then inAll = true end end
+  for _, k in ipairs(res.profs) do if k == key then inOn = true end end
+  expect(inAll and not inOn, "el icono desaparece o la profesión sigue contando")
+  -- Todas apagadas: la cabecera y la lista lo dicen
+  for _, k in ipairs(res.allProfs) do ES.Earn.SetProfOn(k, false) end
+  ES:RenderEarn()
+  expect(tostring(page.subtitle:GetText()):find(ES.L["Todas apagadas: clic en un icono."], 1, true), "con todas apagadas la cabecera no lo dice: %s", tostring(page.subtitle:GetText()))
+  for _, k in ipairs(res.allProfs) do ES.Earn.SetProfOn(k, true) end
+  expect_eq(ES.db.earnProfOff, nil, "encendidas todas, queda algo guardado")
+  ES:RenderEarn()
+  expect(icon.on, "otro clic no la vuelve a encender")
+  expect(Has(ES.Earn:Ideas().batch), "encendida otra vez, %s no vuelve al lote", key)
+end, { state = "full" })
+
+-- 4. «Tus recetas»: todas las sabidas que no están en el lote ni en la venta al vendedor,
+-- de la que más deja a la que menos, cada una con su motivo; si el producto está hoy muy
+-- por debajo de lo habitual, el motivo lo dice (los frascos del 19-12)
+test("tus recetas: todas las sabidas fuera del lote, de más a menos, con su motivo", function()
+  local kit = KitBatch()
+  -- La piel cara: el kit pierde. Y lo habitual del kit, 5000c (hoy 1000c): hundido
+  SetPrice(LEATHER, 2000, 500)
+  WithRefs({ [kit] = 5000 }, function()
+    local res = Ideas()
+    expect(#res.ranking > 0, "sin recetas en «Tus recetas»")
+    local inBatch = 0
+    for _, idea in ipairs(res.batch) do inBatch = inBatch + 1 end
+    expect_eq(#res.ranking + inBatch + #res.vendor + (res.cooling or 0), res.known, "las sabidas = el lote + el vendedor + las de enfriamiento + «Tus recetas»")
+    local seen = {}
+    for _, idea in ipairs(res.batch) do seen[idea.e.id] = true end
+    for _, idea in ipairs(res.vendor) do seen[idea.e.id] = true end
+    for i, rk in ipairs(res.ranking) do
+      expect(not seen[rk.e.id], "%s está en el lote y en «Tus recetas»", rk.e.recipe.name)
+      expect(rk.why and rk.why ~= "", "%s sin motivo", rk.e.recipe.name)
+      if i > 1 then
+        expect((res.ranking[i - 1].unit or -math.huge) >= (rk.unit or -math.huge), "«Tus recetas» no va de más a menos beneficio")
+      end
+    end
+    local kitRank
+    for _, rk in ipairs(res.ranking) do if rk.e.id == 2152 then kitRank = rk end end
+    kitRank = expect(kitRank, "el kit, que pierde, no sale en «Tus recetas»")
+    if not kitRank then return end
+    local L = ES.L
+    expect(kitRank.unit < 0 and kitRank.why:find(L["pierde dinero"], 1, true),
+      "el motivo del kit no dice que pierde: %s", kitRank.why)
+    expect(kitRank.crash and kitRank.why:find(string.format(L["hoy %s, suele %s"], ES.Money(kitRank.crash.now), ES.Money(5000)), 1, true),
+      "no dice que el kit está hoy por debajo de lo habitual: %s", kitRank.why)
+    -- En la página: la sección y la fila del kit, con su motivo y lo que deja por unidad
+    local render, painted = ES.UI.RenderLines, {}
+    ES.UI.RenderLines = function(page, lines)
+      if page == ES.earnPage then painted = lines end
+      return render(page, lines)
+    end
+    OpenPage("money")
+    local ok, err = pcall(ES.RenderEarn, ES)
+    ES.UI.RenderLines = render
+    if not ok then error(err, 0) end
+    local row
+    for _, r in ipairs(ES.earnPage.rows) do if r:IsShown() and r.item == kit then row = r end end
+    row = expect(row, "el kit no tiene fila en la página")
+    local section
+    for _, l in ipairs(painted) do
+      if l.section and l.section:find(L["Tus recetas, de más a menos beneficio"], 1, true) then section = true end
+      expect(not (l.section and (l.section:find(L["Más opciones con beneficio"], 1, true))), "sigue la sección «Más opciones»")
+    end
+    expect(section, "no hay sección «Tus recetas»")
+  end)
+end, { state = "full" })

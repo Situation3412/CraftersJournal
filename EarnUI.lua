@@ -9,7 +9,6 @@ ES.CALENDAR_ICON = "Interface\\AddOns\\CraftersJournal\\Media\\Earn\\Calendar"
 
 local GREEN, GREY, ORANGE = "|cff40ff40", "|cff999999", "|cffff9933"
 local MORE_IDEAS = 15 -- además del lote
-local MAX_AVOIDED = 8
 local MAX_LEARNABLE = 10
 -- Franja de cifras bajo la cabecera, la línea de estado y la lista
 -- La franja, en dos pisos (Bruno 16-12: «no cabe todo»): a la izquierda las dos cifras y
@@ -350,6 +349,12 @@ function ES:CreateEarnPage(page)
   page.subtitle:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -3)
   page.subtitle:SetPoint("RIGHT", -400, 0) -- (lo de la derecha: calendario, asistente y lote)
   page.subtitle:SetJustifyH("LEFT")
+  page.subtitle:SetWordWrap(false)
+  -- Iconos de tus profesiones (openspec earn-more-money, Bruno 19-12): bajo el título, como
+  -- filtros; clic enciende o apaga la profesión en Ganar dinero (en gris, apagada). Se
+  -- crean al pintar (RenderProfIcons); el subtítulo va a su derecha
+  page.profIcons = {}
+  page.titleLabel = name
 
   -- (el mínimo de beneficio ya no va aquí: un solo ajuste en Opciones, «Rentabilidad
   -- mínima de cada receta»; en la cabecera solo «Inviertes», Bruno 16-12)
@@ -975,6 +980,115 @@ local function AddBatchSteps(lines, batch, profit)
   end
 end
 
+---------------------------------------------------------------------------
+-- Iconos de las profesiones en la cabecera (openspec earn-more-money): uno por profesión
+-- de fabricación que tienes, en color si cuenta y en gris si la apagaste (Earn.SetProfOn).
+-- El subtítulo, a su derecha, dice cuántas recetas sabes de las encendidas
+---------------------------------------------------------------------------
+local PROF_ICON, PROF_GAP = 18, 4
+local function ProfInfo(key)
+  for _, p in ipairs(ES.PROFESSIONS or {}) do if p.key == key then return p end end
+end
+
+local function RenderProfIcons(page, res)
+  local icons = page.profIcons
+  local all = res.allProfs or res.profs or {}
+  for i, key in ipairs(all) do
+    local b = icons[i]
+    if not b then
+      b = CreateFrame("Button", nil, page.head)
+      b:SetSize(PROF_ICON, PROF_ICON)
+      b.icon = b:CreateTexture(nil, "ARTWORK")
+      b.icon:SetAllPoints()
+      b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+      b.glow = b:CreateTexture(nil, "HIGHLIGHT")
+      b.glow:SetAllPoints()
+      b.glow:SetColorTexture(1, 1, 1, 0.2)
+      b:SetScript("OnClick", function(self)
+        ES.Earn.SetProfOn(self.key, not ES.Earn.ProfOn(self.key))
+        ES:RenderEarn()
+        if self:GetScript("OnEnter") then self:GetScript("OnEnter")(self) end
+      end)
+      b:SetScript("OnEnter", function(self)
+        local on = ES.Earn.ProfOn(self.key)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOMRIGHT")
+        GameTooltip:AddLine(ES:ProfLabel(self.key), 1, 0.82, 0)
+        if on then
+          GameTooltip:AddLine(string.format(L["%d recetas que sabes"], self.known or 0), 1, 1, 1)
+          GameTooltip:AddLine(L["Clic: no usarla en Ganar dinero."], 0.5, 0.8, 1)
+        else
+          GameTooltip:AddLine(L["Apagada: Ganar dinero no la tiene en cuenta."], 0.6, 0.6, 0.6, true)
+          GameTooltip:AddLine(L["Clic: volver a usarla."], 0.5, 0.8, 1)
+        end
+        GameTooltip:Show()
+      end)
+      b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+      icons[i] = b
+    end
+    local on = ES.Earn.ProfOn(key)
+    local p = ProfInfo(key)
+    b.key, b.on, b.known = key, on, res.knownBy and res.knownBy[key] or 0
+    b.icon:SetTexture(p and p.icon or 134400)
+    b.icon:SetDesaturated(not on)
+    b.icon:SetAlpha(on and 1 or 0.45)
+    b:ClearAllPoints()
+    if i == 1 then b:SetPoint("TOPLEFT", page.titleLabel, "BOTTOMLEFT", 0, -3)
+    else b:SetPoint("LEFT", icons[i - 1], "RIGHT", PROF_GAP, 0) end
+    b:Show()
+  end
+  for i = #all + 1, #icons do icons[i]:Hide() end
+  page.subtitle:ClearAllPoints()
+  if #all > 0 then
+    page.subtitle:SetPoint("LEFT", icons[#all], "RIGHT", 8, 0)
+  else
+    page.subtitle:SetPoint("TOPLEFT", page.titleLabel, "BOTTOMLEFT", 0, -3)
+  end
+  page.subtitle:SetPoint("RIGHT", page.head, "RIGHT", -400, 0)
+  if #all == 0 then
+    page.subtitle:SetText(L["Este personaje no tiene profesiones de fabricación."])
+  elseif #res.profs == 0 then
+    page.subtitle:SetText(ORANGE .. L["Todas apagadas: clic en un icono."] .. "|r")
+  else
+    page.subtitle:SetText(string.format(L["%d recetas que sabes"], res.known))
+  end
+end
+ES.UI.EarnProfIcons = RenderProfIcons -- (pruebas)
+
+---------------------------------------------------------------------------
+-- «Tus recetas, de más a menos beneficio» (Earn.FinishRanking): cada receta sabida fuera
+-- del lote con lo que deja una fabricación y su motivo. Las que pueden entrar en el lote,
+-- con el + de su fila (como «Más opciones» antes)
+---------------------------------------------------------------------------
+local function RankLine(rk)
+  local e, idea = rk.e, rk.idea
+  local name, texture = ItemLabel(e.itemID, e.recipe.name)
+  local unit = rk.unit and PerUnit(e, rk.unit)
+  local value = not unit and (GREY .. "—|r")
+    or unit >= 0 and (GREY .. "+" .. ES.Money(unit) .. "/u|r")
+    or ("|cffff5050-" .. ES.Money(-unit) .. "/u|r")
+  local line
+  if idea then
+    line = IdeaLineBase(idea, true)
+  else
+    local fake = { e = e, profKey = rk.profKey, sellWhere = rk.pricing and rk.pricing.sellWhere or e.sellWhere,
+      pricing = rk.pricing, price = rk.pricing and rk.pricing.list, cooldown = rk.cooldown }
+    line = { icon = texture or 134400, item = e.itemID, tooltip = IdeaTooltip(fake),
+      title = GREY .. (name or e.recipe.name) .. "|r" .. AlertTag(false, rk.cooldown) }
+  end
+  line.sub = ES:ProfLabel(rk.profKey) .. ES.SEP .. ORANGE .. (rk.why or "") .. "|r"
+  line.value = value
+  line.rank = rk -- (pruebas)
+  -- (las de la AH que pueden entrar: el + las mete en el lote, como «Más opciones»)
+  if idea and not idea.cooldown and idea.sellWhere == "ah" and idea.ctx and not idea.sharedWith then
+    line.onStep = function(delta)
+      if delta <= 0 then return end
+      ES.Earn.StepQuantity(idea, delta)
+      if ES.RenderEarn then ES:RenderEarn() end
+    end
+  end
+  return HideRecipe(line, e.id)
+end
+
 function ES:RenderEarn()
   local page = self.earnPage
   if not page or not page:IsVisible() then return end
@@ -1046,10 +1160,7 @@ function ES:RenderEarn()
   local left, leftHidden = ES.Earn:Leftovers()
   local hidden = res.hidden + leftHidden
 
-  local profs = {}
-  for _, k in ipairs(res.profs) do profs[#profs + 1] = ES:ProfLabel(k) end
-  page.subtitle:SetText(#profs > 0 and string.format(L["Con las %d recetas que sabes de %s."], res.known, table.concat(profs, ", "))
-    or L["Este personaje no tiene profesiones de fabricación."])
+  RenderProfIcons(page, res)
 
   local status
   if not res.scanTime then
@@ -1108,16 +1219,6 @@ function ES:RenderEarn()
   if nVendor > 0 and Section(lines, "vendor", L["Venta segura al vendedor"], nVendor) then
     for i = 1, nVendor do lines[#lines + 1] = IdeaLine(res.vendor[i]) end
   end
-  -- Las que no entraron en el lote (no siempre las siguientes: una puede quedarse fuera
-  -- porque las anteriores ya compran sus materiales, y entonces quizá ya no llegue al mínimo)
-  local more = {}
-  for _, idea in ipairs(res.ideas) do
-    -- (sin las que comparten enfriamiento con otra que deja más: solo se puede hacer una)
-    if not idea.inBatch and not idea.sharedWith and #more < MORE_IDEAS and ES.Earn.MeetsMin(idea) then more[#more + 1] = idea end
-  end
-  if #more > 0 and Section(lines, "more", L["Más opciones con beneficio"], #more) then
-    for _, idea in ipairs(more) do lines[#lines + 1] = IdeaLine(idea) end
-  end
   -- Recetas que no sabes y darían beneficio: qué merece la pena aprender
   local nLearn = math.min(#res.learnable, MAX_LEARNABLE)
   if nLearn > 0 and Section(lines, "learnable", L["Recetas que podrías aprender"], nLearn) then
@@ -1169,9 +1270,12 @@ function ES:RenderEarn()
         onClick = (c.ready or c.unknown) and function() ES:CraftRecipe(id, 1) end or nil }
     end
   end
-  local nAvoided = math.min(#res.avoided, MAX_AVOIDED)
-  if nAvoided > 0 and Section(lines, "avoided", L["Con beneficio pero las alertas dicen evitar"], nAvoided) then
-    for i = 1, nAvoided do lines[#lines + 1] = IdeaLine(res.avoided[i], true) end
+  -- Todas las demás recetas que sabes, de más a menos beneficio, cada una con su motivo
+  -- (openspec earn-more-money: en lugar de «Más opciones con beneficio» y «Con beneficio
+  -- pero las alertas dicen evitar»). Larga: después de lo que aprender y los enfriamientos
+  local ranking = res.ranking or {}
+  if #ranking > 0 and Section(lines, "ranking", L["Tus recetas, de más a menos beneficio"], #ranking) then
+    for _, rk in ipairs(ranking) do lines[#lines + 1] = RankLine(rk) end
   end
   -- Materiales que llevas y no usa ninguna receta que sabes: para vender
   local nLeft = math.min(#left, 10)
@@ -1234,7 +1338,8 @@ function ES:RenderEarn()
       end,
     }
   end
-  page.empty:SetText(#lines == 0 and (#res.profs == 0 and L["Aprende una profesión de fabricación para ver ideas."]
+  page.empty:SetText(#lines == 0 and (#(res.allProfs or res.profs) == 0 and L["Aprende una profesión de fabricación para ver ideas."]
+    or #res.profs == 0 and L["Todas apagadas: clic en un icono."]
     or not res.scanTime and L["Escanea la AH para ver qué da beneficio."]
     or L["Ninguna receta que sabes da beneficio con los precios actuales."]) or "")
   ES.UI.RenderLines(page, lines)

@@ -25,6 +25,16 @@ local TEST_BATCH = 3
 -- escalera de los materiales)
 local VENDOR_MAX = 1000
 local BATCH_SIZE = 8         -- recetas en el lote de hoy
+-- Con tope de inversión, el lote sigue mientras quede tope (openspec earn-more-money: con
+-- 8 recetas baratas se quedaban 200g de 250g sin usar)
+local BATCH_SIZE_BUDGET = 20
+-- Lote por ventas reales (openspec earn-more-money): con historial, una línea «bien» hace
+-- la parte SOLD_SHARE de lo que se vende en un día (las subastas baratas que se van, una
+-- cota: también caducan o se retiran), hasta SOLD_MAX. Con 10 fijas, una línea dejaba platas
+-- aunque se vendieran 200 al día
+local SOLD_SHARE = 0.25
+local SOLD_MAX = 40
+Earn.SOLD_SHARE, Earn.SOLD_MAX = SOLD_SHARE, SOLD_MAX
 local WATCH_WEIGHT = 0.5     -- "ojo" puntúa la mitad
 local OLD_SCAN = 12 * 3600   -- más viejo que esto: avisar
 
@@ -211,6 +221,43 @@ function Earn.MyProfessions()
   return list
 end
 
+-- Profesiones apagadas en Ganar dinero con su icono de la cabecera (openspec
+-- earn-more-money, Bruno 19-12): ES.db.earnProfOff[profKey] = true. Apagada, no da ideas,
+-- recetas que aprender ni enfriamientos
+function Earn.ProfOn(profKey)
+  return not (ES.db and type(ES.db.earnProfOff) == "table" and ES.db.earnProfOff[profKey])
+end
+function Earn.SetProfOn(profKey, on)
+  if type(ES.db.earnProfOff) ~= "table" then ES.db.earnProfOff = {} end
+  ES.db.earnProfOff[profKey] = not on or nil
+  if not next(ES.db.earnProfOff) then ES.db.earnProfOff = nil end
+  Earn:Clear(true) -- (los precios de cada profesión no cambian)
+end
+function Earn.ActiveProfessions()
+  local list = {}
+  for _, key in ipairs(Earn.MyProfessions()) do
+    if Earn.ProfOn(key) then list[#list + 1] = key end
+  end
+  return list
+end
+-- (para la clave de la caché)
+local function ProfOffStamp()
+  local off = {}
+  for key in pairs(type(ES.db.earnProfOff) == "table" and ES.db.earnProfOff or {}) do off[#off + 1] = key end
+  table.sort(off)
+  return table.concat(off, ",")
+end
+
+-- Unidades que se venden al día en la AH según tu historial (Market:Stuck: subastas baratas
+-- que se van al día, por las unidades de cada subasta), o nil si no se sabe
+function Earn.SoldPerDay(idea, e)
+  local s = idea.signals
+  local stuck = s and s.stuck
+  if not (stuck and stuck.known and stuck.gone and stuck.gone > 0) then return nil end
+  local perAuction = (e.listings or 0) > 0 and (e.quantity or 0) / e.listings or 1
+  return stuck.gone * math.max(1, perAuction)
+end
+
 -- Cuántas fabricar y por qué
 local function Batch(idea, e)
   if idea.sellWhere == "vendor" then
@@ -223,6 +270,16 @@ local function Batch(idea, e)
     n = math.min(MAX_BATCH, share)
     why = onSale > 0 and string.format(L["Hasta el %d%% de lo que hay a la venta (%d)."], AH_SHARE * 100, onSale)
       or L["No hay ninguno a la venta: unos pocos para probar."]
+    -- Con lo que se vende al día (unidades), una parte; nunca más del AH_SHARE de lo que hay
+    -- a la venta (lo que se va es una cota: también cuenta lo que se vuelve a anunciar)
+    local sold = Earn.SoldPerDay(idea, e)
+    if sold and onSale > 0 then
+      local bySales = math.min(SOLD_MAX, share, math.floor(sold * SOLD_SHARE / math.max(1, e.qty)))
+      if bySales > n then
+        n = bySales
+        why = string.format(L["Se venden ~%d al día en la AH: una cuarta parte."], math.floor(sold + 0.5))
+      end
+    end
   else
     n = math.min(TEST_BATCH, share)
     why = L["Alertas de mercado dudosas: unos pocos para probar."]
@@ -1246,10 +1303,12 @@ function Earn:Ideas()
   local scan = ES:CurrentScan()
   local minLine, margin = Earn.MinLine(), Earn.Margin()
   local stamp = table.concat({ scan and scan.time or 0, ES:RealmKey(), ES.repStamp or "", minLine, Earn.MinText(),
-    ES.SpecStamp and ES:SpecStamp() or "", Earn.DepositHours() }, ":")
+    ES.SpecStamp and ES:SpecStamp() or "", Earn.DepositHours(), ProfOffStamp() }, ":")
   -- (y si una con enfriamiento ya está lista desde entonces, otra vez)
   if cache and cache.stamp == stamp and not (cache.cdNext and time() >= cache.cdNext) then return cache end
-  local res = { stamp = stamp, ideas = {}, avoided = {}, vendor = {}, learnable = {}, scanTime = scan and scan.time, profs = Earn.MyProfessions(), known = 0,
+  -- profs: las encendidas (las que cuentan); allProfs: todas las tuyas (los iconos de la cabecera)
+  local res = { stamp = stamp, ideas = {}, avoided = {}, vendor = {}, learnable = {}, scanTime = scan and scan.time,
+    profs = Earn.ActiveProfessions(), allProfs = Earn.MyProfessions(), known = 0, knownBy = {}, ranking = {},
     minLine = minLine, minText = Earn.MinText(), hidden = 0, removed = 0, cdProfit = {} }
   for _, profKey in ipairs(res.profs) do
     local data = ES.Data[profKey]
@@ -1272,14 +1331,20 @@ function Earn:Ideas()
         Earn.AddLearnable(res, e, profKey, rank, minLine, cooldown)
       elseif e.learnSource == "known" then
         res.known = res.known + 1
+        res.knownBy[profKey] = (res.knownBy[profKey] or 0) + 1
         -- En la AH, con el precio de 24 h (Earn.Pricing), no con el mínimo de ahora; si así no llega a lo del vendedor, al vendedor
         local pricing = e.cost and e.profit and Earn.Pricing(e)
         local unitProfit = pricing and pricing.profit or e.profit
+        -- (todas las sabidas, para «Tus recetas»: Earn.FinishRanking)
+        local rk = { e = e, profKey = profKey, unit = unitProfit, pricing = pricing, cooldown = cooldown or nil,
+          cdLeft = cooldown and cdLeft or nil, usable = usable }
+        res.ranking[#res.ranking + 1] = rk
         if usable and e.cost and unitProfit and unitProfit >= math.max(MIN_PROFIT, e.cost * margin) then
           local idea = { e = e, profKey = profKey, itemID = e.itemID, sellWhere = pricing and pricing.sellWhere or e.sellWhere,
             unitCost = e.cost, pricing = pricing,
             cooldown = cooldown or nil, cdUnknown = cooldown and cdLeft == nil or nil,
             cdGroup = cooldown and ES.Planner.CooldownGroup(e.recipe, e.id) or nil }
+          rk.idea = idea
           if idea.sellWhere == "ah" then
             idea.signals = ES.Market:Signals(e.itemID)
             idea.verdict = idea.signals.verdict
@@ -1392,8 +1457,9 @@ function Earn:Ideas()
     end)
   end
   res.budget = budget
+  local maxLines = budget and BATCH_SIZE_BUDGET or BATCH_SIZE
   for _, idea in ipairs(fill) do
-    if #res.batch >= BATCH_SIZE then break end
+    if #res.batch >= maxLines then res.full = true break end
     idea.budgetCut, idea.overBudget = nil, nil
     Earn.CostIdea(idea)
     local station = Earn.ChargeStation(idea, charged)
@@ -1443,6 +1509,7 @@ function Earn:Ideas()
     Earn.CostIdea(idea)
     if idea.crafts > 0 and Earn.MeetsMin(idea) and Earn.FastEnough(idea) then
       idea.shopping = Earn.Shopping({ idea })
+      idea.inVendor = true
       res.vendor[#res.vendor + 1] = idea
     elseif idea.crafts > 0 and Earn.MeetsMin(idea) then
       -- (no compensa el tiempo: no se cuenta en "por debajo del mínimo", que habla
@@ -1453,8 +1520,77 @@ function Earn:Ideas()
     end
   end
   table.sort(res.vendor, function(a, b) return a.profit > b.profit end)
+  Earn.FinishRanking(res)
   cache = res
   return res
+end
+
+---------------------------------------------------------------------------
+-- «Tus recetas, de más a menos beneficio» (openspec earn-more-money, Bruno 19-12: «en
+-- Alchemy que te ordene todas las recetas de la que da más profit a la que menos»): las
+-- sabidas de las profesiones encendidas que no están en el lote ni en la venta al vendedor,
+-- por lo que deja una fabricación, cada una con UN motivo de por qué no está
+---------------------------------------------------------------------------
+-- El producto hoy por debajo de esto de lo habitual: el motivo lo dice (los frascos del
+-- 19-12, a la mitad: «hoy 19g95s, suele 37g»)
+Earn.CRASH = 0.8
+
+-- Por qué una receta sabida (`rk`, de res.ranking) no está en el lote
+function Earn.RankReason(rk, res)
+  local e, idea = rk.e, rk.idea
+  local Money = ES.Money
+  if not e.cost then return L["sin precio de algún material"] end
+  if not rk.unit then return L["sin precio de venta"] end
+  -- (cuánto, en la cifra de la fila)
+  if rk.unit < 0 then return L["pierde dinero"] end
+  if not idea then
+    if rk.cooldown and not rk.usable then return L["enfriamiento: solo al vendedor"] end
+    if rk.unit < MIN_PROFIT then return string.format(L["deja %s por fabricación"], Money(rk.unit)) end
+    return string.format(L["deja un %d%% (tu mínimo: %d%%)"], math.floor(rk.unit / math.max(1, e.cost) * 100),
+      math.floor(Earn.Margin() * 100 + 0.5))
+  end
+  if idea.sharedWith then
+    local other = idea.sharedWith.e
+    return string.format(L["comparte enfriamiento con %s"], ES:DataItemName(other.itemID) or other.recipe.name or "?")
+  end
+  if idea.verdict == "avoid" then return L["el mercado dice evitar"] end
+  if idea.tsmAvoid then return L["TSM: se vende poco o más barato"] end
+  if idea.shaky then return L["no aguanta con los precios habituales"] end
+  if idea.overBudget then return L["no cabe en tu tope"] end
+  if idea.sellWhere == "vendor" and (idea.crafts or 0) > 0 and Earn.MeetsMin(idea) and not Earn.FastEnough(idea) then
+    return L["al vendedor no compensa el tiempo"]
+  end
+  if not Earn.MeetsMin(idea) then return string.format(L["deja menos de tu mínimo (%s)"], Earn.MinText()) end
+  return L["no cabe en el lote"]
+end
+
+-- Motivo y orden de res.ranking (al final de Earn:Ideas, con el lote ya hecho)
+function Earn.FinishRanking(res)
+  local list = {}
+  res.cooling = 0
+  for _, rk in ipairs(res.ranking) do
+    local idea = rk.idea
+    -- (las que están en enfriamiento ya salen en su sección, con la hora: aquí sobran)
+    local cooling = rk.cooldown and rk.cdLeft and rk.cdLeft > 0
+    if cooling then res.cooling = res.cooling + 1 end
+    if not cooling and not (idea and (idea.inBatch or idea.inVendor)) then
+      rk.why = Earn.RankReason(rk, res)
+      -- (en la AH, si hoy está muy por debajo de lo habitual)
+      local list24 = rk.pricing and rk.pricing.list
+      local ref = list24 and rk.pricing.sellWhere == "ah" and ES.Market:ReferencePrice(rk.e.itemID)
+      if ref and list24 < ref * Earn.CRASH then
+        rk.crash = { now = list24, usual = ref }
+        rk.why = rk.why .. ES.SEP .. string.format(L["hoy %s, suele %s"], ES.Money(list24), ES.Money(ref))
+      end
+      list[#list + 1] = rk
+    end
+  end
+  table.sort(list, function(a, b)
+    local ua, ub = a.unit or -math.huge, b.unit or -math.huge
+    if ua ~= ub then return ua > ub end
+    return (a.e.recipe.name or "") < (b.e.recipe.name or "")
+  end)
+  res.ranking = list
 end
 
 -- La receta no cabe entera en lo que queda del tope (`left`): las más fabricaciones que
@@ -1654,7 +1790,7 @@ end
 function Earn:Cooldowns()
   local list = {}
   local res = cache
-  for _, profKey in ipairs(Earn.MyProfessions()) do
+  for _, profKey in ipairs(Earn.ActiveProfessions()) do
     for id, r in pairs(KnownCooldowns(profKey)) do
       local left = Earn.CooldownLeft(id)
       local inBatch, sharedWith = false, nil

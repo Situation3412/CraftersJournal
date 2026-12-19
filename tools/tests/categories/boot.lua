@@ -261,8 +261,11 @@ end)
 
 -- (farm-app-note-clickable) La app de Windows es gratis y ya está publicada: la novedad de Farmeo
 -- la nombra (sin enlace, sin membresía ni pagos), para que se sepa de dónde salen otros spots
-test("la novedad de Farmeo de la última versión nombra la app", function()
-  local newest = ES.WHATS_NEW[1]
+test("la novedad de Farmeo de la 0.79.0 nombra la app", function()
+  -- (la versión que estrenó Farmeo; las siguientes traen sus propias novedades)
+  local newest
+  for _, v in ipairs(ES.WHATS_NEW) do if v.version == "0.79.0" then newest = v end end
+  if not expect(newest, "sin novedades de la 0.79.0") then return end
   local farm
   for _, it in ipairs(newest.items) do
     if it.title == "Nueva pestaña: Farmeo" then farm = it end

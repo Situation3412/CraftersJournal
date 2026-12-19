@@ -693,7 +693,16 @@ local function Count(cur, act, win, itemID, qty, money)
   if seg.mapID >= 0 then cur.outside = nil end
   local a = seg.acts[act]
   if not a then a = { money = 0, loots = 0, items = {} } seg.acts[act] = a end
-  if itemID then a.items[itemID] = (a.items[itemID] or 0) + qty end
+  if itemID then
+    a.items[itemID] = (a.items[itemID] or 0) + qty
+    -- (farm-vendor-value) el precio de venta al vendedor, para que la web valore lo que no está en la AH
+    -- (los verdes y azules de mazmorra, los grises) igual que el addon
+    local sell = tonumber(ES:VendorSellPrice(itemID))
+    if sell and sell > 0 then
+      a.sell = a.sell or {}
+      a.sell[itemID] = math.floor(sell)
+    end
+  end
   if money then a.money = a.money + money end
   if win then
     if not win.counted[act] then

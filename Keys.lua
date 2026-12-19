@@ -8,7 +8,8 @@ local _, ES = ...
 -- (GetRealmName() vacío, GetRealmID() 0), y en Forever el reino era el servidor de
 -- debajo, que Blizzard reparte y cambia. La AH es una por ruleset (Normal, PvP,
 -- Roleplay...) y bando, y el cliente sí dice el ruleset: el modo de juego
--- (C_GameRules.GetCurrentGameModeRecordID: 14 PvP, 15 Normal). Así que:
+-- (C_GameRules.GetCurrentGameModeRecordID: 14 PvP, 15 Normal, 16 Roleplay; RP-PvP y
+-- Hardcore aún sin ver: docs/SCAN_FORMATS.md, «Modos de juego»). Así que:
 --   ES:RealmKey() = "gm<modo>-<bando>" (antes "<reino>-<bando>")
 --   ES:CharKey()  = "<nombre>-<GUID>"  (antes "<nombre>-<reino>")
 -- Lo guardado con las claves de antes pasa a las nuevas al entrar (Migrate).

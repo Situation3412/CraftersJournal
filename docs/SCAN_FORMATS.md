@@ -20,6 +20,17 @@ CraftersJournalDB.scans["gm15-Horde"] = {
 ```
 
 - **Clave**: `ES:RealmKey()` (Keys.lua), `gm<modo>-<bando>`. La app solo sube claves con esa forma: las provisionales (`pending-…`) y las antiguas (`<reino>-<bando>`) no.
+- **Modos de juego** (`<modo>`, de `C_GameRules.GetCurrentGameModeRecordID()`; la web y la app los nombran):
+
+  | Modo | Ruleset | Cómo se sabe |
+  | --- | --- | --- |
+  | 14 | PvP (JcJ) | Visto en el juego (Bruno) |
+  | 15 | Normal | Visto en el juego (Bruno) |
+  | 16 | Roleplay (Rol) | Deducido (2026-12-19): una cuenta subió escaneos y oro de `gm16-Alliance` en EU, una AH de unas 57.000 subastas (las de 14 y 15 tienen 230.000-370.000), y en la caché del cliente (`Cache\ADB`) las fichas de ruleset de RP-PvP y Hardcore llegaron por hotfix y la de RP no: se añadieron después, así que lo normal es que su número sea mayor. Falta verlo en el juego |
+  | ? | RP-PvP (Rol-JcJ) | Sin ver todavía; probablemente 17 |
+  | ? | Hardcore | Sin ver todavía (llega el 4/2/2027). En la tabla `GameMode` del cliente hay un modo 4 «wfhc», pero no está comprobado que sea el que da la AH |
+
+  Para confirmar uno: `/dump C_GameRules.GetCurrentGameModeRecordID()` con un personaje de ese ruleset.
 - **Lo que se sube de cada objeto**: `itemID` (la clave de `items`), `minUnit`, `quantity`, `listings`, `median`, `avgUnit` (redondeados; `0` si falta). Un objeto sin `minUnit`, `quantity` o `listings` no se sube.
 - **Escalera de precios** (`community-price-ladder`, 2026-12-08): `ladder` (`{ p1, q1, p2, q2, ... }`, precio por unidad y unidades, de menor a mayor) se sube detrás de las seis columnas de cada objeto (A5: `[itemID, mínimo, unidades, subastas, mediana, media, p1, q1, ...]`, como mucho 40 escalones). Así la web y los precios de la comunidad cuestan comprar muchas unidades como tu propio escaneo.
 - **No se sube**: `sellers`, `topShare`, `ownerPct`, ni `history`, `track` o nombres de vendedores.

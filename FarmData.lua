@@ -190,11 +190,14 @@ function FarmData.UploadedThrough()
 end
 
 -- Un objeto es «raro» si en todo el farmeo salió menos de RARE_UNITS veces (por hora ×
--- horas): puede haber caído por suerte, así que va aparte y no cuenta en el oro por hora
--- (polish-farm-tab; la web usa la misma regla)
+-- horas): puede haber caído por suerte, así que se marca, pero SUMA en el oro por hora
+-- (Bruno, 2026-12-19: el farmeo sale tal cual, idéntico en el addon y la web)
 FarmData.RARE_UNITS = 5
 
+-- En una mazmorra (mapID negativo, farm-dungeons) no hay raros: lo bueno cae poco por run y
+-- es a lo que se va, así que cuenta todo, como en el widget (Bruno, 2026-12-19; igual en la web)
 function FarmData.IsRare(farm, perHour)
+  if farm and (tonumber(farm.mapID) or 0) < 0 then return false end
   local hours = farm and farm.hours or 0
   return hours > 0 and (perHour or 0) * hours < FarmData.RARE_UNITS
 end
@@ -230,16 +233,17 @@ function FarmData.Popularity(farm)
   }
 end
 
--- Cobre por hora de un farmeo de la comunidad con los precios del jugador, sin los raros
+-- Cobre por hora de un farmeo de la comunidad con los precios del jugador: dinero suelto y
+-- todos los objetos, raros incluidos (como la web, Services spots.ts toSpot)
 function FarmData.PerHour(farm)
   local v = farm.moneyPerHour or 0
   for _, it in ipairs(farm.items) do
-    if not FarmData.IsRare(farm, it.perHour) then v = v + ES.Farm.ItemValue(it.itemID) * it.perHour end
+    v = v + ES.Farm.ItemValue(it.itemID) * it.perHour
   end
   return v
 end
 
--- Cobre por hora de los raros de un farmeo de la comunidad (lo que queda fuera de PerHour)
+-- Cobre por hora de los raros de un farmeo de la comunidad (cuánto de PerHour viene de ellos)
 function FarmData.RarePerHour(farm)
   local v = 0
   for _, it in ipairs(farm.items) do
@@ -261,11 +265,10 @@ local function Quantile(sorted, q)
   return sorted[lo + 1] + (sorted[hi + 1] - sorted[lo + 1]) * (pos - lo)
 end
 
--- Las muestras valoradas con tus precios, como la media: dinero + objetos que el farmeo no
--- da por raros (ni los que no lista). Cada una { index, day, level, seconds, perHour,
+-- Las muestras valoradas con tus precios, como la media: dinero + todos los objetos. Cada una { index, day, level, seconds, perHour,
 -- moneyPerHour, money, items = { { itemID, count, perHour, value, worth, rare } } del que más
 -- vale al que menos, outlier }. Los objetos son todos los de la muestra (el botín real del
--- farmeo, farm-detail-runs); los raros (o que el farmeo no lista) van marcados y no suman al
+-- farmeo, farm-detail-runs); los raros (o que el farmeo no lista) van marcados y suman al
 -- oro. `count` es lo que cayó en toda la sesión y `worth` lo que vale (farm-run-totals); sin
 -- la cantidad en A3 (app de antes), por hora × duración. `money`: el dinero suelto total.
 -- `perHourThen` (farm-best-run-then): lo que ganó su día en tu Casa de Subastas (con los
@@ -287,7 +290,7 @@ function FarmData.ValueSamples(farm)
       local rare = not common[it.itemID]
       items[#items + 1] = { itemID = it.itemID, count = count, perHour = it.perHour, value = value,
         worth = price * count, rare = rare }
-      if not rare then loot = loot + value end
+      loot = loot + value
     end
     table.sort(items, function(a, b)
       if a.value ~= b.value then return a.value > b.value end
@@ -432,8 +435,8 @@ end
 -- de la comunidad y lo tuyo juntos. Cada uno:
 --   { key, mapID, activity, perHour, ownPerHour, community (farmeo de Read), own (fila de
 --     Farm.Zones), items = { { itemID, perHour, value, rare } } del que más vale por hora
---     al que menos (los raros al final), rarePerHour (cobre/h de los raros, fuera de
---     perHour), here (estás en esa zona), weekly, also (las otras actividades que se hacen
+--     al que menos (los raros al final), rarePerHour (cobre/h de los raros, ya dentro
+--     de perHour), here (estás en esa zona), weekly, also (las otras actividades que se hacen
 --     a la vez: de A3 `also` y de tus tramos; farm-cards-like-web), note (la nota del
 --     admin del spot, de A3 `note`; farm-spot-note) }
 -- opts.source: "community" (solo los de la comunidad: la vista Spots de farmeo), "own"
@@ -625,7 +628,7 @@ local function SpotPools(mapID, itemIDs)
   -- el agua de pesca aproximada de la zona (water, sacada de su mapa), la primera
   local water = type(fp.water) == "table" and Points(fp.water[mapID]) or {}
   if #water > 0 and not (out[1] and #out[1].items > 0) then
-    table.insert(out, 1, { id = 0, kind = "pool", name = ES.L and ES.L["Agua de pesca (aproximada)"] or "Agua de pesca (aproximada)", minLevel = 0, maxLevel = 0,
+    table.insert(out, 1, { id = 0, kind = "pool", name = ES.L and ES.L["Zona de pesca"] or "Zona de pesca", minLevel = 0, maxLevel = 0,
       points = water, items = {}, water = true })
   end
   return out
