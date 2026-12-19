@@ -111,10 +111,13 @@ end
 
 -- Al abrir la ventana con la AH, todas las filas que van a la AH comprueban solas su
 -- precio en la AH, de una en una (Bruno, 14-12: un clic, un anuncio). Cada búsqueda repinta
--- la fila con el precio de ahora y «comprobado» en verde; las que van a caducar (LIVE_REFRESH) se
--- vuelven a comprobar mientras la ventana sigue abierta. Nada escaneando, con un anuncio
--- en marcha ni justo después de un clic (la AH atiende una cosa cada vez)
-Sell.RECHECK = 5 -- s entre repasos con la ventana abierta (Earn.LIVE_REFRESH dice cuáles)
+-- la fila con el precio de ahora y «comprobado» en verde. Cada fila, UNA vez por visita a la
+-- AH: después, solo al pasar el ratón por ella (Sell.CheckNow, si su precio caducó) o al
+-- hacer clic (Sell.Post). Antes se volvían a comprobar todas cada LIVE_REFRESH s mientras la
+-- AH siguiera abierta: una búsqueda cada 2 s sin fin, y cada una ocupa la AH (el botón de
+-- anunciar del juego y de Auctionator se apaga y se enciende) y refresca los precios de la
+-- vista de vender (un jugador, 19-12: «está todo el rato actualizando precios»). Nada
+-- escaneando, con un anuncio en marcha ni justo después de un clic (la AH atiende una cosa cada vez)
 Sell.CLICK_PAUSE = 2 -- s sin comprobar tras un clic en una fila
 local autoBusy, autoTried, autoTimer, failed, pauseUntil = false, {}, false, {}, 0
 local priority -- { itemID, refresh }: la fila bajo el ratón, la siguiente en comprobarse
@@ -200,10 +203,9 @@ function Sell:AutoCheck(list, refresh)
   for i = 1, #list do
     local id = list[i].itemID
     local tried = autoTried[id]
-    -- (se vuelve a comprobar antes de que caduque: LIVE_REFRESH)
     local age = Earn.LiveAge and Earn.LiveAge(id)
-    local every = Earn.LIVE_REFRESH or Earn.LIVE_FRESH
-    local due = (age == nil or age >= every) and not (tried and now - tried < every)
+    -- (una vez por visita a la AH: lo ya comprobado no se repasa solo)
+    local due = age == nil and tried == nil
     if onPanel then due = id == held and age == nil and not (tried and now - tried < Sell.AUTO_GAP) end
     if (list[i].ahN or 0) > 0 and due then
       -- (la AH ocupada o en otra vista: se vuelve a mirar al rato, sin buscar)
@@ -230,14 +232,8 @@ function Sell:AutoCheck(list, refresh)
       return
     end
   end
-  -- Todas comprobadas: otro repaso al rato, para las que caduquen
-  if not autoTimer and C_Timer and C_Timer.After then
-    autoTimer = true
-    C_Timer.After(Sell.RECHECK, function()
-      autoTimer = false
-      Repaint()
-    end)
-  end
+  -- Todas comprobadas: no se programa nada más (ni repaso ni repintado). Antes, otro repaso
+  -- cada RECHECK s que repintaba la ventana y volvía a buscar las que caducaban
 end
 function Sell.ResetAutoCheck() autoBusy, autoTried, failed, pauseUntil, priority, lastAuto, hover = false, {}, {}, 0, nil, 0, nil end
 

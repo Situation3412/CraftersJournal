@@ -24,6 +24,9 @@ Farm.SPELL_WINDOW = 10   -- s que vale el último hechizo de recolección
 Farm.PENDING_TTL = 5     -- s tras cerrar la ventana de botín en que aún vale el chat
 Farm.ITEM_USE_WINDOW = 3 -- s en que un botín sin origen claro se toma por abrir algo de las bolsas (farm-only-own-loot)
 Farm.MIN_RATE_TIME = 60  -- con menos tiempo en marcha no hay oro por hora
+-- (farm-min-session, Bruno 12-19) una sesión de menos de 10 min no cuenta en ningún farmeo (como
+-- MIN_FARM_SESSION_SECONDS de la web): con tan poco tiempo el oro por hora no dice nada
+Farm.MIN_FARM_SESSION = 600
 Farm.AH_CUT = 0.05       -- comisión de la AH al vender
 
 Farm.ACTIVITIES = { "mobs", "skinning", "pickpocket", "mining", "herbalism", "fishing", "chests" }
@@ -555,7 +558,8 @@ function Farm.Trim()
       end
     end
     local out = table.remove(list, pick)
-    AddToTotals(farm.totals, out)
+    -- (farm-min-session) una sesión corta tampoco cuenta al salir a los totales
+    if Farm.CountsAsFarm(out) then AddToTotals(farm.totals, out) end
     DropPath(out.id)
   end
 end
@@ -1113,6 +1117,18 @@ function Farm.MainActivity(s)
   return best
 end
 
+-- Los segundos de una sesión guardada: todos sus tramos (como la «duración» de la web)
+function Farm.SessionSeconds(s)
+  local t = 0
+  for _, seg in ipairs(type(s) == "table" and s.segs or {}) do t = t + (tonumber(seg.time) or 0) end
+  return t
+end
+
+-- ¿Cuenta la sesión en los farmeos? (farm-min-session: al menos MIN_FARM_SESSION)
+function Farm.CountsAsFarm(s)
+  return Farm.SessionSeconds(s) >= Farm.MIN_FARM_SESSION
+end
+
 function Farm.Zones()
   local farm = Farm.DB()
   local byKey, list = {}, {}
@@ -1143,7 +1159,7 @@ function Farm.Zones()
   for _, s in ipairs(farm.sessions) do
     -- (one-session-one-farm) toda la sesión en el farmeo de su actividad principal: cada tramo, con
     -- el dinero y lo que cayó de todas sus actividades; las otras, en «también»
-    local main = Farm.MainActivity(s)
+    local main = Farm.CountsAsFarm(s) and Farm.MainActivity(s) -- (farm-min-session) las cortas, fuera
     for _, seg in ipairs(s.segs or {}) do
       if main and next(seg.acts or {}) then
         local row = Row(seg.mapID, main, seg.zone)
@@ -1219,7 +1235,7 @@ function Farm.SpotLoots(mapID, activity)
   local out = { loots = 0, time = 0, items = {}, kills = 0 }
   local farm = Farm.DB()
   for _, s in ipairs(farm and farm.sessions or {}) do
-    for _, seg in ipairs(s.segs or {}) do
+    for _, seg in ipairs(Farm.CountsAsFarm(s) and s.segs or {}) do -- (farm-min-session)
       local a = seg.mapID == mapID and type(seg.acts) == "table" and seg.acts[activity]
       if type(a) == "table" and type(a.loots) == "number" and a.loots > 0 then
         out.loots = out.loots + a.loots
@@ -1251,7 +1267,7 @@ function Farm.SpotKills(mapID, activity)
   local t = type(zone) == "table" and zone[activity]
   if type(t) == "table" then Add(t.mobs) end
   for _, s in ipairs(farm.sessions) do
-    for _, seg in ipairs(type(s) == "table" and s.segs or {}) do
+    for _, seg in ipairs(type(s) == "table" and Farm.CountsAsFarm(s) and s.segs or {}) do -- (farm-min-session)
       local a = seg.mapID == mapID and type(seg.acts) == "table" and seg.acts[activity]
       if type(a) == "table" then Add(a.mobs) end
     end
@@ -1264,7 +1280,8 @@ end
 -- que cayeron, con hours = 0: ninguno es raro, tu media tampoco los aparta), hours = 0, samples = { { day, level, seconds, moneyPerHour, money, items =
 -- { { itemID, perHour, count } }, sessionID, kills = { x, y, npcID, ... } o nil, killed (bichos matados, solo en
 -- `mobs`; farm-kill-counts) } } }, de la más nueva a la más vieja. Cada muestra,
--- lo que hizo esa sesión en la zona con esa actividad; las de menos de MIN_RATE_TIME, fuera
+-- lo que hizo esa sesión en la zona con esa actividad; las de menos de MIN_RATE_TIME, fuera, y las
+-- sesiones de menos de MIN_FARM_SESSION en total (farm-min-session)
 function Farm.SpotRuns(mapID, activity)
   local out = { items = {}, hours = 0, samples = {} }
   local seen = {}
@@ -1290,7 +1307,8 @@ function Farm.SpotRuns(mapID, activity)
         end
       end
     end
-    if found and time >= Farm.MIN_RATE_TIME then
+    -- (farm-min-session) la sesión entera tiene que durar al menos MIN_FARM_SESSION
+    if found and time >= Farm.MIN_RATE_TIME and Farm.CountsAsFarm(s) then
       local list = {}
       for itemID, n in pairs(items) do
         list[#list + 1] = { itemID = itemID, perHour = n * 3600 / time, count = n }

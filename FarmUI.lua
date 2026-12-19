@@ -2486,7 +2486,7 @@ local function PaintLoot(d, model, top)
       GameTooltip:AddLine(L["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."], 1, 1, 1, true)
       GameTooltip:AddLine(" ")
     end
-    GameTooltip:AddLine(L["Raros: objetos que salieron menos de 5 veces en todo el farmeo. Cuentan en el oro por hora, pero se marcan porque pueden haber caído por suerte."] .. " " .. L["Sus cifras pueden cambiar mucho."], 0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine(L["Raros: objetos que salieron una sola vez en todo el farmeo. Cuentan en el oro por hora, pero se marcan porque pueden haber caído por suerte."] .. " " .. L["Sus cifras pueden cambiar mucho."], 0.8, 0.8, 0.8, true)
     GameTooltip:Show()
   end
   y = y + PANEL_HEAD

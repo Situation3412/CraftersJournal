@@ -6130,7 +6130,7 @@ function ES:BatchLines(opts)
         end
         -- (con la AH abierta, la fila comprueba sola su precio: así un clic anuncia, Bruno
         -- 15-12: «no me convence pulsar 2 veces»; Sell:AutoCheck, de una en una)
-        -- (también las ya comprobadas: así se repasan antes de caducar, Bruno 16-12)
+        -- (una vez por visita a la AH; caducada, se vuelve a mirar al pasar el ratón: Sell.CheckNow)
         if toAH and ahOpen then autoCheck[#autoCheck + 1] = { itemID = bl.itemID, ahN = n } end
         local action
         if toAH and ahOpen and ES.AuctionSell then

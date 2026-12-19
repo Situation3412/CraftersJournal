@@ -1,5 +1,11 @@
 # Crafter's Journal
 
+## 0.80.2
+
+- **Auction House: no more constant price checks.** With the Auction House open, the "Sell on the AH" window kept checking every row's current price every 15 seconds for as long as you stayed there, which kept the Auction House busy: the Create Auction button (the game's and Auctionator's) kept greying out and coming back, and the sell view kept refreshing its prices. Each row now checks its price once when you open the Auction House, and again only when you hover over it or click it, so a click still posts at a price from seconds ago.
+- **Farming: rare means seen once.** Only items that dropped a single time in a whole farm are marked as rare (before, anything seen fewer than 5 times). They still count in gold per hour.
+- **Farming: short sessions don't count.** Sessions under 10 minutes no longer count towards any farm, the same as on the website: with so little time, gold per hour says nothing.
+
 ## 0.80.1
 
 - **Prices: who scanned.** The header and the line above the Auction House button now say "Prices from 25 min ago · another player's scan" (or "· your scan"), green while they're under 6 h old: when another player scanned recently, there's no need to scan. Ages read in minutes, hours up to 48 h, then days.

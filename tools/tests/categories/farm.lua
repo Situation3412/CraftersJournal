@@ -972,7 +972,7 @@ test("con 501 sesiones quedan 500 y la sacada está en totals", function()
   local before = Farm.Zones()[1]
   Start()
   Loot({ { SILK, 1 } })
-  Wait(60)
+  Wait(600) -- (farm-min-session) 10 min: si no, no cuenta
   Farm.Stop()
   expect_eq(#farm.sessions, 500, "sesiones")
   expect_eq(farm.sessions[1].id, "fake2", "la más vieja ha salido")
@@ -982,7 +982,7 @@ test("con 501 sesiones quedan 500 y la sacada está en totals", function()
   expect_eq(t.items[LINEN], 1, "objetos en totals")
   -- («Tus farmeos» no cambia por mover una sesión a totals: lo mismo salvo la sesión nueva)
   local after = Farm.Zones()[1]
-  expect_eq(after.time, before.time + 60, "tiempo de la zona")
+  expect_eq(after.time, before.time + 600, "tiempo de la zona")
   expect_eq(after.items[LINEN], before.items[LINEN], "Linen de la zona")
   expect_eq(after.money, before.money, "dinero de la zona")
 end)
@@ -1011,7 +1011,7 @@ test("las criaturas de un spot se suman entre sesiones y siguen al salir a total
   -- Al pasar de 500, la 1 sale a totals con sus criaturas: la suma no cambia
   Start()
   Loot({ { SILK, 1 } })
-  Wait(60)
+  Wait(600) -- (farm-min-session)
   Farm.Stop()
   expect_eq(farm.sessions[1].id, "fake2", "la más vieja ha salido")
   expect_eq(farm.totals[TANARIS].mobs.mobs[5419], 4, "en totals")
@@ -1054,6 +1054,30 @@ test("un escaneo nuevo cambia el valor de una sesión parada", function()
   _, _, value = Farm.SessionLoot(s)
   expect_near(value, 20 * 1900, 0.01, "valor con el precio nuevo")
   expect_near(Farm.Zones()[1].value, 20 * 1900, 0.01, "valor de la zona")
+end)
+
+test("farm-min-session: una sesión de menos de 10 min no cuenta en tus farmeos (como la web)", function()
+  expect_eq(Farm.MIN_FARM_SESSION, 600, "10 min, como MIN_FARM_SESSION_SECONDS de la web")
+  ITEM_INFO[SILK] = { name = "Silk Cloth", sell = 1 }
+  SetPrice(SILK, 1000)
+  Start()
+  Wait(3600)
+  Loot({ { SILK, 20 } })
+  local long = Farm.Stop()
+  -- La 2451 de la web: 99 s con 4 objetos, que pasado a una hora sale disparado
+  Start()
+  Wait(99)
+  Loot({ { SILK, 4 } })
+  local short = Farm.Stop()
+  expect(Farm.CountsAsFarm(long), "la de 1 h cuenta")
+  expect(not Farm.CountsAsFarm(short), "la de 99 s no")
+  local zones = Farm.Zones()
+  expect_eq(#zones, 1, "un farmeo")
+  expect_eq(zones[1].sessions, 1, "solo con la larga")
+  expect_near(zones[1].perHour, 20 * 950, 0.01, "su oro por hora no lo sube la corta")
+  local runs = Farm.SpotRuns(zones[1].mapID, zones[1].activity)
+  expect_eq(#runs.samples, 1, "en tus farmeos del spot, solo la larga")
+  expect_eq(Farm.SpotLoots(zones[1].mapID, zones[1].activity).items[SILK] or 0, 20, "los despojos del spot, sin la corta")
 end)
 
 test("un objeto sin precio de AH vale lo del vendedor; y el mayor de los dos", function()
@@ -1169,12 +1193,13 @@ test("one-session-one-farm: la sesión entera va al farmeo de su actividad princ
   expect_eq(rows[1] and rows[1].items[11966], 1, "y de los cofres")
 end)
 
-test("farm-qa-fixes 5: en un farmeo, lo que el spot no lista solo es «raro» si cayó menos de 5 veces; «Resto» cierra la tabla", function()
+test("farm-qa-fixes 5 / rare-once: en un farmeo, lo que el spot no lista solo es «raro» si cayó una vez; «Resto» cierra la tabla", function()
   local common = { [4338] = true, [9641] = false }
   expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 8), false, "8 veces: no")
-  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 2), true, "2 veces: sí")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 2), false, "2 veces: no (rare-once)")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 1), true, "1 vez: sí")
   expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 9641, 9), true, "el spot lo da por raro")
-  expect_eq(ES.FarmData.RunItemRare({ mapID = -209 }, common, 2589, 2), false, "en mazmorras, nada")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = -209 }, common, 2589, 1), false, "en mazmorras, nada")
   local model = { spot = { community = {} }, figures = { perHour = 1570, moneyPerHour = 1000 },
     items = { { itemID = 4338, value = 380 } } }
   expect_near(ES.FarmUI.LootRest(model), 190, 1e-9, "lo que falta para el titular")
@@ -1212,10 +1237,11 @@ test("paridad con la web: los raros suman; en una mazmorra ni se marcan", functi
   local zone = { mapID = 1446, hours = 2, moneyPerHour = 26896, items = items }
   expect(not ES.FarmData.IsRare(dungeon, 0.5), "en Zul'Farrak, 1 en todo el farmeo no es raro")
   expect_near(ES.FarmData.PerHour(dungeon), 39640, 1e-6, "mazmorra: todo cuenta")
-  -- Fuera, el amuleto y los guantes son raros: se marcan, pero suman (11775 de los 39640; Bruno 12-19)
+  -- Fuera, el amuleto (1 en total) es raro: se marca, pero suma (9375 de los 39640; Bruno 12-19). Los guantes (2), ya no (rare-once)
   expect(ES.FarmData.IsRare(zone, 0.5), "fuera, 1 en todo el farmeo es raro")
   expect_near(ES.FarmData.PerHour(zone), 39640, 1e-6, "zona: los raros suman")
-  expect_near(ES.FarmData.RarePerHour(zone), 11775, 1e-6, "zona: cuánto es de raros")
+  expect(not ES.FarmData.IsRare(zone, 1), "fuera, 2 en todo el farmeo ya no es raro (rare-once)")
+  expect_near(ES.FarmData.RarePerHour(zone), 9375, 1e-6, "zona: cuánto es de raros")
 end)
 
 test("cada despojo apunta el precio de vendedor de lo que cae, para valorarlo en la web (farm-vendor-value)", function()
@@ -1273,15 +1299,15 @@ end)
 test("dos personajes en la misma zona y actividad salen juntos", function()
   local farm = Farm.DB()
   farm.sessions[1] = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 10 }, 0, 600)
-  farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 5 }, 0, 300)
+  farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 5 }, 0, 600) -- (farm-min-session) 10 min
   farm.sessions[2].char = "B-2"
-  farm.sessions[3] = Fake(3, UNGORO, "mining", { [COPPER_ORE] = 1 }, 0, 300)
+  farm.sessions[3] = Fake(3, UNGORO, "mining", { [COPPER_ORE] = 1 }, 0, 600)
   local zones = Farm.Zones()
   expect_eq(#zones, 2, "filas")
   local row
   for _, z in ipairs(zones) do if z.mapID == TANARIS then row = z end end
   expect_eq(row.activity, "mining", "actividad")
-  expect_eq(row.time, 900, "tiempo de los dos")
+  expect_eq(row.time, 1200, "tiempo de los dos")
   expect_eq(row.items[COPPER_ORE], 15, "botín de los dos")
   expect_eq(row.sessions, 2, "sesiones")
 end)
@@ -1494,7 +1520,7 @@ test("la pestaña no graba: ni Empezar ni Pausa, ni reloj; su único botón abre
   -- Lo que se graba (desde el panel o Farm.lua) sale en Mis farmeos, no en Spots de farmeo
   SetMapInfo(TANARIS, "Tanaris", 3, 1414)
   Start()
-  Wait(125)
+  Wait(600) -- (farm-min-session) 10 min, para que salga en Mis farmeos
   Loot({ { LINEN, 3 } }, { money = 50 })
   Farm.Stop()
   expect_eq(#ES.db.farm.sessions, 1, "sesión guardada")
@@ -1789,7 +1815,8 @@ test("tus runs: una sesión que pasa dos veces por la zona cuenta un farmeo; sin
   farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 1 }, 0, 30) -- (menos de un minuto: fuera)
   local row
   for _, r in ipairs(Farm.Zones()) do if r.mapID == TANARIS then row = r end end
-  expect_eq(row.sessions, 2, "una por sesión, no por tramo")
+  -- (farm-min-session) la de 30 s ya no cuenta ni en la tarjeta: queda la de los tres tramos, una vez
+  expect_eq(row.sessions, 1, "una por sesión, no por tramo; la corta, fuera")
   local runs = Farm.SpotRuns(TANARIS, "mining")
   expect_eq(#runs.samples, 1, "la de 30 s no es una run")
   local r = runs.samples[1]
@@ -3517,20 +3544,21 @@ end)
 local function ShortFarm(extra)
   Community(1)
   local f = CraftersJournalCommunity.farms[1]
-  f.hours, f.minLevel, f.maxLevel, f.lootsPerHour = 2, 60, 60, 0
+  f.hours, f.minLevel, f.maxLevel, f.lootsPerHour = 0.5, 60, 60, 0 -- la piel (2/h): 1 en todo el farmeo, rara (rare-once)
   f.items = { { LIGHT_LEATHER, 41 }, { 8169, 2 } }
   for k, v in pairs(extra or {}) do f[k] = v end
   return TANARIS + 1 .. ":skinning"
 end
 
 -- Bruno, 2026-12-19: los raros se marcan, pero SUMAN («no modificamos el valor de los farmeos»)
-test("raros: lo que salió menos de 5 veces se marca y va al final, pero suma en el oro por hora", function()
+test("raros: lo que salió una sola vez se marca y va al final, pero suma en el oro por hora (rare-once)", function()
   Prices()
   local key = ShortFarm()
   local f = ES.FarmData.Read().farms[1]
-  expect(ES.FarmData.IsRare(f, 2), "4 en todo el farmeo es raro")
-  expect(not ES.FarmData.IsRare(f, 41), "82 no es raro")
-  expect(not ES.FarmData.IsRare(f, 2.5), "justo 5 no es raro")
+  expect(ES.FarmData.IsRare(f, 2), "1 en todo el farmeo es raro")
+  expect(not ES.FarmData.IsRare(f, 41), "20,5 no es raro")
+  expect(not ES.FarmData.IsRare(f, 4), "justo 2 no es raro")
+  expect(not ES.FarmData.IsRare({ hours = 1 }, 1.9), "1,9/h en 1,0 h (2 redondeados a 0,1) no es raro")
   expect(not ES.FarmData.IsRare({ hours = 0 }, 0.1), "sin horas no se sabe: no es raro")
   -- cuero 41 × 10 + dinero 1800 + la piel (2 × 100 = 200/h), marcada rara
   expect_near(ES.FarmData.PerHour(f), 41 * 10 + 1800 + 200, 0.001, "oro por hora con la piel")
@@ -4066,7 +4094,7 @@ end)
 
 test("farmeos: oro por hora con tus precios, raros incluidos; por oro o por fecha; el mejor; lo normal (farm-detail-runs)", function()
   Prices()
-  -- (cuero: 10 de vendedor; un raro del farmeo: SILK, 0,05/h en 74,5 h = 3,7 veces)
+  -- (cuero: 10 de vendedor; un raro del farmeo: SILK, 0,01/h en 74,5 h = 0,7 veces: 1, rare-once)
   ITEM_INFO[SILK] = { name = "Silk Cloth", sell = 1000 }
   ES.db.scans[ES:RealmKey()].items[SILK] = nil
   local farm = WithSamples({
@@ -4076,7 +4104,7 @@ test("farmeos: oro por hora con tus precios, raros incluidos; por oro o por fech
     RawSample(4, 800, 30),   -- 1100
     RawSample(5, 50000, 0),  -- 50000: se sale de lo normal
   })
-  farm.items[#farm.items + 1] = { SILK, 0.05 }
+  farm.items[#farm.items + 1] = { SILK, 0.01 }
   local f = ES.FarmData.Read().farms[1]
   local s = ES.FarmData.Runs(f)
   expect_eq(s.total, 5, "todas")
@@ -4097,9 +4125,9 @@ test("farmeos: oro por hora con tus precios, raros incluidos; por oro o por fech
   expect_eq(#r1.items, 3, "cuero, seda y lino")
   local byID = {}
   for _, it in ipairs(r1.items) do byID[it.itemID] = it end
-  -- (farm-qa-fixes 5) lo que el spot no lista solo es raro si cayó menos de 5 veces en el farmeo
+  -- (farm-qa-fixes 5) lo que el spot no lista solo es raro si cayó una vez en el farmeo (rare-once)
   expect(not byID[LIGHT_LEATHER].rare and byID[SILK].rare, "raros marcados")
-  expect_eq(byID[LINEN].rare, byID[LINEN].count < 5, "el lino, por lo que cayó")
+  expect_eq(byID[LINEN].rare, byID[LINEN].count < 2, "el lino, por lo que cayó")
   expect_eq(byID[LIGHT_LEATHER].perHour, 20, "por hora, el de la muestra")
   expect_eq(r1.moneyPerHour, 1000, "dinero suelto de la muestra")
   local d = ES.FarmData.Runs(f, "date")
@@ -4432,7 +4460,7 @@ test("ficha: las tres casillas pequeñas en una fila, con la fecha entera y sin 
   local farm = WithSamples({ RawSample(1, 285400, 0, { perHourThen = { [ah] = 300000 } }),
     RawSample(2, 495400, 0, { perHourThen = { [ah] = 2895400 } }) })
   farm.moneyPerHour = 500
-  farm.items[#farm.items + 1] = { SILK, 0.05 } -- (un raro)
+  farm.items[#farm.items + 1] = { SILK, 0.01 } -- (un raro: 1 en todo el farmeo, rare-once)
   local key = (TANARIS + 1) .. ":skinning"
   local hadDate = date
   date = date or os.date

@@ -919,7 +919,9 @@ end)
 
 test("lote: la fila de anunciar sigue comprobada al rato y un clic anuncia", function()
   -- Bruno 16-12: «sigue saliendo» el «pulsa otra vez para anunciar». La fila se comprobó,
-  -- el asistente no se volvió a pintar y, pasados 90 s, el clic buscaba otra vez
+  -- el asistente no se volvió a pintar y, pasados 90 s, el clic buscaba otra vez. (19-12: ya
+  -- no se repasa sola cada 15 s, que buscaba en la AH sin parar; al llevar el ratón a la fila
+  -- para pulsar, se vuelve a mirar, y el clic anuncia)
   local saved = { ES.CanLiveSearch, ES.LiveMinPrice, NOW }
   local searched = 0
   ES.CanLiveSearch = function() return true end
@@ -942,9 +944,14 @@ test("lote: la fila de anunciar sigue comprobada al rato y un clic anuncia", fun
       -- Dos minutos y medio sin volver a pintar el asistente
       RunTimers(150)
       NOW = saved[3] + 150
+      expect_eq(searched, 1, "sin el ratón encima, vuelve a buscar sola en la AH")
+      -- El ratón llega a la fila (su tooltip): se vuelve a mirar, y el clic anuncia
+      if cur and cur.tooltip then cur.tooltip(CreateFrame("Frame")) end
+      expect_eq(searched, 2, "con el precio caducado, pasar el ratón no lo mira")
       if cur and cur.onClick then cur.onClick() end
       expect(posted, "pasado el rato, el clic no anuncia: %s", tostring(printed))
       if posted then expect_eq(posted.unit, 4800, "anuncia al precio comprobado") end
+      ES.AuctionSell.HoverEnd()
     end)
     ES.AuctionSell.Post, ES.Print = post, print0
     ES.ahOpen = nil

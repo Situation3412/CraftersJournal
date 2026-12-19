@@ -200,16 +200,17 @@ function FarmData.UploadedThrough()
 end
 
 -- Un objeto es «raro» si en todo el farmeo salió menos de RARE_UNITS veces (por hora ×
--- horas): puede haber caído por suerte, así que se marca, pero SUMA en el oro por hora
--- (Bruno, 2026-12-19: el farmeo sale tal cual, idéntico en el addon y la web)
-FarmData.RARE_UNITS = 5
+-- horas, redondeado): puede haber caído por suerte, así que se marca, pero SUMA en el oro por
+-- hora (Bruno, 2026-12-19: el farmeo sale tal cual, idéntico en el addon y la web).
+-- (rare-once, Bruno 12-19) Solo lo que salió una vez: con 5, un farmeo de 1 hora marcaba casi todo
+FarmData.RARE_UNITS = 2
 
 -- En una mazmorra (mapID negativo, farm-dungeons) no hay raros: lo bueno cae poco por run y
 -- es a lo que se va, así que cuenta todo, como en el widget (Bruno, 2026-12-19; igual en la web)
 function FarmData.IsRare(farm, perHour)
   if farm and (tonumber(farm.mapID) or 0) < 0 then return false end
   local hours = farm and farm.hours or 0
-  return hours > 0 and (perHour or 0) * hours < FarmData.RARE_UNITS
+  return hours > 0 and math.floor((perHour or 0) * hours + 0.5) < FarmData.RARE_UNITS
 end
 
 -- Un farmeo de la comunidad es «popular» con al menos POPULAR_SESSIONS sesiones y
@@ -257,12 +258,12 @@ function FarmData.SampleRate(s, it)
 end
 
 -- (farm-qa-fixes 5) ¿Raro en un farmeo suelto? Lo que el spot da por raro; lo que el spot no lista
--- (lo recorta a 15 objetos de 0,5/h o más) solo si cayó menos de RARE_UNITS veces. En mazmorras, nada
+-- (lo recorta a 15 objetos de 0,5/h o más) solo si cayó menos de RARE_UNITS veces (una sola). En mazmorras, nada
 function FarmData.RunItemRare(farm, common, itemID, count)
   if farm and (farm.mapID or 0) < 0 then return false end
   if common[itemID] then return false end
   if common[itemID] == false then return true end
-  return (count or 0) < FarmData.RARE_UNITS
+  return math.floor((count or 0) + 0.5) < FarmData.RARE_UNITS -- (Math.round de la web)
 end
 
 -- (farm-addon-data-as-is, Bruno 12-19: «lo que llega del addon es sagrado… lo único dinámico, el

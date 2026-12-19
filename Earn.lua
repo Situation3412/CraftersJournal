@@ -902,13 +902,12 @@ end
 -- LIVE_FRESH s, anuncia con ese precio. Si alguien ha hundido el precio por debajo de lo
 -- que contabas (LIVE_DIP), pregunta: esperar a tu precio o igualar
 ---------------------------------------------------------------------------
--- Un precio comprobado vale LIVE_FRESH s para anunciar con un clic; con la AH abierta se
--- vuelve a comprobar solo pasados LIVE_REFRESH s (Sell:AutoCheck) y al pasar el ratón por
--- la fila (Sell.CheckNow), así la fila no caduca mientras la miras y nunca se anuncia con
--- un precio viejo (Bruno 16-12: «pulsa otra vez» seguía saliendo; «tiene que detectar
--- igualmente si hay un undercut»)
+-- Un precio comprobado vale LIVE_FRESH s para anunciar con un clic. Con la AH abierta, cada
+-- fila se comprueba sola una vez (Sell:AutoCheck) y otra vez al pasar el ratón por ella si
+-- ya caducó (Sell.CheckNow): nunca se anuncia con un precio viejo (Bruno 16-12: «tiene que
+-- detectar igualmente si hay un undercut»). Ya no se repasan solas cada LIVE_REFRESH s: eso
+-- buscaba en la AH sin parar (un jugador, 19-12)
 Earn.LIVE_FRESH = 30
-Earn.LIVE_REFRESH = 15
 Earn.LIVE_DIP = 0.95
 local liveCache = {} -- itemID -> { min (o false: nadie más lo vende), at }
 function Earn.ClearLive() liveCache = {} end

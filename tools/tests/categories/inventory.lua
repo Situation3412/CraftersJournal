@@ -558,6 +558,49 @@ test("ventana de vender: las comprobaciones solas dejan la AH libre para tu clic
   if not ok then error(err, 0) end
 end, { state = "scan" })
 
+-- Un jugador (19-12, con la 0.80.1): «está todo el rato actualizando precios, la subasta
+-- protesta y Auctionator va deshabilitando y habilitando el botón de crear subasta». Con la AH
+-- abierta, la ventana de vender volvía a buscar cada fila cada 15 s (LIVE_REFRESH) sin parar:
+-- una búsqueda cada 2 s mientras siguiera abierta, y cada una ocupa la AH (el botón de anunciar
+-- se apaga hasta que queda libre) y refresca los precios de la vista de vender. Ahora cada fila
+-- se comprueba sola una vez por visita a la AH; después, solo al pasar el ratón o al hacer clic
+test("ventana de vender: con la AH abierta no busca sin parar", function()
+  BAGS[2589], BAGS[2318] = 40, 12
+  local Sell = ES.AuctionSell
+  local saved = { ES.CanLiveSearch, ES.LiveMinPrice, NOW }
+  local searches = 0
+  ES.CanLiveSearch = function() return true end
+  ES.LiveMinPrice = function(_, _, cb) searches = searches + 1 cb(900) end
+  local ok, err = pcall(function()
+    ES.Earn.ClearLive()
+    Sell.ResetAutoCheck()
+    RunTimers(0)
+    local list = { { itemID = 2589, ahN = 5 }, { itemID = 2318, ahN = 3 } }
+    -- (el repintado vuelve a llamar a la comprobación, como la ventana y el asistente del lote)
+    local function again() Sell:AutoCheck(list, again) end
+    again()
+    local fired = RunTimers(600) -- 10 min con la AH abierta y la ventana a la vista
+    expect_eq(searches, 2, "búsquedas en 10 min con 2 filas")
+    expect(fired < 10, "%d temporizadores en 10 min: repinta sin parar", fired)
+    -- El ratón sobre una fila cuyo precio caducó sí la vuelve a mirar (el clic buscaría igual)
+    Sell.CheckNow(2589, function() end)
+    expect_eq(searches, 3, "pasar el ratón por una fila caducada no la mira")
+    Sell.HoverEnd()
+    -- Al cerrar y volver a abrir la AH, se comprueban otra vez
+    Sell.ResetAutoCheck()
+    NOW = NOW + ES.Earn.LIVE_FRESH + 1
+    again()
+    RunTimers(60)
+    expect_eq(searches, 5, "al volver a abrir la AH no se comprueban otra vez")
+  end)
+  Sell.HoverEnd()
+  ES.CanLiveSearch, ES.LiveMinPrice, NOW = saved[1], saved[2], saved[3]
+  RunTimers(0)
+  ES.Earn.ClearLive()
+  Sell.ResetAutoCheck()
+  if not ok then error(err, 0) end
+end, { state = "scan" })
+
 -- Bruno 18-12 (captura de la ventana de vender): aún hacían falta varios clics y salía
 -- «The Auction House is busy». Pasar el ratón buscaba aunque el precio aún valía (la
 -- búsqueda ocupaba la AH justo en el clic), en la pestaña de vender no se comprobaba nada
