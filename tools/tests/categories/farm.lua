@@ -10,9 +10,9 @@ local NODE = "GameObject-0-1-0-0-1731-0000000002"
 local BAG_ITEM = "Item-1-0-4000000000000001"
 local LINEN, LIGHT_LEATHER, COPPER_ORE, SMALLFISH, SILK, STRANGE_DUST = 2589, 2318, 2770, 6291, 4306, 10940
 
--- Farmeo está en desarrollo (ES.FarmEnabled, Core.lua): encendido solo en la copia del
--- desarrollador, la que carga DevTools.lua, como estas pruebas. Las de Farmeo apagado
--- (al final) arrancan como lo publicado (Package) o con /cj farmeo off (OffState)
+-- Farmeo se publica desde la 0.79.0 (ES.FarmEnabled, Core.lua): encendido para todos; solo
+-- la copia del desarrollador (la que carga DevTools.lua, como estas pruebas) lo apaga con
+-- /cj farmeo off (OffState). Las del final arrancan como lo publicado (Package)
 local function OffState(name)
   local db = Fixtures.State(name or "scan")
   db.devFarm = false
@@ -106,21 +106,16 @@ test("empezar: sesión en marcha con su formato", function()
   expect_eq(Farm.Start(), nil, "no empieza otra con una en marcha")
 end)
 
-test("pausa de 5 minutos: ni el tiempo ni el botín cuentan", function()
+test("sin pausa: no hay Farm.Pause ni Farm.Resume y el tiempo parado esperando cuenta (remove-farm-pause)", function()
+  -- (Bruno 12-17: pausando mientras reaparecen los bichos se inflaba el oro por hora)
   local cur = Start()
+  expect_eq(Farm.Pause, nil, "sigue Farm.Pause")
+  expect_eq(Farm.Resume, nil, "sigue Farm.Resume")
   Wait(600)
   Loot({ { LINEN, 1 } })
-  expect(Farm.Pause(), "pausar")
-  expect_eq(Farm.State(), "paused", "estado")
-  Loot({ { SILK, 2 } })
   Wait(300)
-  expect(Farm.Resume(), "reanudar")
-  expect_eq(Farm.Elapsed(cur), 600, "segundos en marcha")
-  local a = Act(cur, TANARIS, "mobs")
-  expect_eq(a.items[LINEN], 1, "lo de antes de la pausa")
-  expect_eq(a.items[SILK], nil, "lo despojado en pausa")
-  Wait(60)
-  expect_eq(Farm.Elapsed(cur), 660, "tras reanudar sigue contando")
+  expect_eq(Farm.State(), "running", "estado")
+  expect_eq(Farm.Elapsed(cur), 900, "los 5 min de espera cuentan")
 end)
 
 test("recargar la interfaz: la sesión sigue con su tiempo y su botín", function()
@@ -159,16 +154,19 @@ test("salir del juego una hora: el tiempo de fuera no cuenta", function()
   expect(saved.ended - saved.started >= 720, "las horas del servidor abarcan el tiempo en marcha")
 end)
 
-test("una sesión en pausa sigue en pausa tras recargar", function()
+test("una sesión que quedó en pausa con una versión anterior sigue en marcha al entrar (remove-farm-pause)", function()
   local cur = Start()
   Wait(100)
   Loot({ { LINEN, 1 } })
-  Farm.Pause()
+  -- (como la dejaba la pausa de antes)
+  cur.running, cur.mark = false, nil
   Reload(500)
-  expect_eq(Farm.State(), "paused", "estado")
-  expect(not Farm.Listening(), "en pausa no escucha")
+  local before = Farm.Elapsed(Farm.Current())
+  expect(before < 500, "el tiempo de fuera cuenta: %d", before)
+  expect_eq(Farm.State(), "running", "estado")
+  expect(Farm.Listening(), "no escucha")
   Wait(100)
-  expect_eq(Farm.Elapsed(Farm.Current()), 100, "segundos")
+  expect_eq(Farm.Elapsed(Farm.Current()), before + 100, "vuelve a contar")
 end)
 
 ---------------------------------------------------------------------------
@@ -185,9 +183,6 @@ test("sin sesión: el botín y el chat no registran ni tocan nada", function()
   expect_eq(ES.db.farm, nil, "no crea nada en lo guardado")
   Start()
   expect(FireEvent("LOOT_CLOSED") >= 1, "en marcha sí escucha")
-  Farm.Pause()
-  expect_eq(FireEvent("LOOT_CLOSED"), 0, "en pausa no")
-  Farm.Resume()
   Farm.Stop()
   expect_eq(FireEvent("CHAT_MSG_LOOT", "x"), 0, "tras parar no")
   local _ = f
@@ -419,6 +414,162 @@ test("despojar en grupo marca el tramo; la instancia también", function()
 end)
 
 ---------------------------------------------------------------------------
+-- Mazmorras (farm-dungeons): Forever no tiene mapas de mazmorra (GetBestMapForUnit da nil
+-- dentro). El tramo va con mapID = -instanceID y cuenta sus runs
+---------------------------------------------------------------------------
+local ZF, ZF_ID = -209, 209
+
+-- Entrar en Zul'Farrak (pantalla de carga) y salir a Tanaris
+local function EnterZF()
+  IN_INSTANCE, INSTANCE = true, { id = ZF_ID, name = "Zul'Farrak" }
+  SetPlayerMap(nil)
+  FireEvent("PLAYER_ENTERING_WORLD")
+end
+local function LeaveZF()
+  IN_INSTANCE, INSTANCE = false, nil
+  SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+  SetPlayerMap(TANARIS)
+  FireEvent("PLAYER_ENTERING_WORLD")
+end
+
+test("dos horas en Zul'Farrak: el tramo se guarda con mapID -209 (antes se tiraba por no tener mapa)", function()
+  Start()
+  Wait(60)
+  EnterZF()
+  Loot({ { SILK, 3 } }, { money = 5000 })
+  Wait(7200)
+  local saved = Farm.Stop()
+  IN_INSTANCE, INSTANCE = false, nil
+  expect(saved, "la sesión no se guardó")
+  local a, seg = Act(saved, ZF, "mobs")
+  expect(seg, "sin tramo de Zul'Farrak")
+  if not seg then return end
+  expect_eq(seg.time, 7200, "tiempo dentro")
+  expect_eq(seg.instance, true, "instancia")
+  expect_eq(seg.runs, 1, "runs")
+  expect_eq(seg.zone, "Zul'Farrak", "nombre")
+  expect_eq(a.items[SILK], 3, "botín")
+  expect_eq(a.money, 5000, "dinero")
+  expect_eq(Farm.ZoneName(ZF), "Zul'Farrak", "nombre de la zona")
+  expect_eq(Farm.Dungeon(ZF).map, TANARIS, "la entrada está en Tanaris (Data/Dungeons.lua)")
+  local row
+  for _, r in ipairs(Farm.Zones()) do if r.mapID == ZF then row = r end end
+  expect(row and row.runs == 1 and row.runsPerHour and row.runSeconds == 7200, "fila de la mazmorra con sus runs")
+  local spot
+  for _, s in ipairs(ES.FarmData.Spots({ source = "own" })) do if s.mapID == ZF then spot = s end end
+  expect(spot and spot.dungeon, "el spot de la mazmorra sale en Mis farmeos")
+end)
+
+test("runs de una mazmorra: el tiempo fuera reiniciando cuenta para ella; con botín fuera o /reload no", function()
+  IN_INSTANCE, INSTANCE = true, { id = ZF_ID, name = "Zul'Farrak" }
+  SetPlayerMap(nil)
+  local cur = Farm.Start()
+  Loot({ { SILK, 1 } })
+  Wait(600)
+  LeaveZF()
+  Wait(120)                 -- reiniciar, sin botín: va a la mazmorra
+  EnterZF()
+  Wait(300)
+  Reload()                  -- (dentro: no es otro run)
+  cur = Farm.Current()
+  Wait(300)
+  LeaveZF()
+  Wait(60)
+  Loot({ { LINEN, 1 } })    -- botín en Tanaris: ese rato ya es de otro farmeo
+  Wait(60)
+  EnterZF()
+  Wait(300)
+  local _, seg = Act(cur, ZF, "mobs")
+  local _, out = Act(cur, TANARIS, "mobs")
+  local total = Farm.Elapsed(cur) -- (/reload también lleva su rato: Boot)
+  local saved = Farm.Stop()
+  IN_INSTANCE, INSTANCE = false, nil
+  expect_eq(seg.runs, 3, "runs")
+  -- En Tanaris solo queda el rato del botín (60 + 60); los 120 del primer reinicio son de la mazmorra
+  expect_eq(out.time, 120, "en Tanaris queda el rato con botín")
+  expect_eq(seg.time, total - 120, "tiempo de la mazmorra con el reinicio")
+  expect(seg.time >= 600 + 120 + 300 + 300 + 300, "tiempo de la mazmorra: %s", tostring(seg.time))
+  expect(saved, "guardada")
+end)
+
+test("ficha de una mazmorra: «Mazmorra», el mapa de Tanaris con la puerta, sin bichos ni recorrido, con sus runs", function()
+  IN_INSTANCE, INSTANCE = true, { id = ZF_ID, name = "Zul'Farrak" }
+  SetPlayerMap(nil)
+  Farm.Start()
+  Loot({ { SILK, 4 } }, { money = 9000 })
+  Wait(600)
+  LeaveZF()
+  Wait(60)
+  EnterZF()
+  Loot({ { SILK, 2 } })
+  Wait(540)
+  Farm.Stop()
+  IN_INSTANCE, INSTANCE = false, nil
+  local spot
+  for _, s in ipairs(ES.FarmData.Spots({ source = "own" })) do if s.mapID == ZF then spot = s end end
+  expect(spot, "sin spot de la mazmorra")
+  if not spot then return end
+  expect(ES.FarmUI.ActivitiesName(spot):find(ES.L["Mazmorra"], 1, true) == 1, "la tarjeta dice Mazmorra: %s", ES.FarmUI.ActivitiesName(spot))
+  expect_eq(ES.FarmUI.ArtMap(ZF), TANARIS, "se pinta el mapa de la entrada")
+  local dots = ES.FarmUI.CardDots(spot)
+  expect(#dots == 2 and math.abs(dots[1] - 0.387) < 0.001, "la tarjeta marca la puerta")
+  local d = ES.FarmUI.Detail(spot)
+  expect(d.dungeon, "la ficha sabe que es una mazmorra")
+  expect(d.door and math.abs(d.door.x - 0.387) < 0.001 and math.abs(d.door.y - 0.201) < 0.001, "la puerta en la ficha")
+  expect_eq(#d.mobs, 0, "sin bichos en el mapa")
+  expect_eq(#d.paths, 0, "sin recorrido")
+  expect_eq(d.figures.runsPerHour, 2 * 3600 / 1200, "runs por hora")
+  expect_eq(d.figures.runSeconds, 600, "run media (con el reinicio)")
+  local labels = {}
+  for _, r in ipairs(ES.FarmUI.FigureRows(d)) do labels[r[1]] = r[2] end
+  expect(labels[ES.L["Runs por hora"]] == "6" and labels[ES.L["Por run"]] and labels[ES.L["Run media"]], "las filas de los runs")
+end)
+
+test("categoría «Mazmorra»: su filtro deja solo las mazmorras y su icono va primero en la tarjeta", function()
+  IN_INSTANCE, INSTANCE = true, { id = ZF_ID, name = "Zul'Farrak" }
+  SetPlayerMap(nil)
+  Farm.Start()
+  Loot({ { SILK, 4 } })
+  Wait(600)
+  Farm.Stop()
+  IN_INSTANCE, INSTANCE = false, nil
+  SetPlayerMap(TANARIS)
+  Farm.Start()
+  Loot({ { SILK, 3 } })
+  Wait(600)
+  Farm.Stop()
+  local function maps(activity)
+    local out = {}
+    for _, s in ipairs(ES.FarmData.Spots({ source = "own", activity = activity })) do out[#out + 1] = s.mapID end
+    table.sort(out)
+    return table.concat(out, ",")
+  end
+  expect_eq(maps("dungeon"), tostring(ZF), "el filtro Mazmorra deja solo Zul'Farrak")
+  expect_eq(maps("mobs"), ZF .. "," .. TANARIS, "el filtro Bichos sigue con las dos")
+  expect_eq(table.concat(ES.FarmUI.CardActs({ mapID = ZF, activity = "mobs" }), ","), "dungeon,mobs", "icono de mazmorra primero")
+  expect_eq(table.concat(ES.FarmUI.CardActs({ mapID = TANARIS, activity = "mobs" }), ","), "mobs", "fuera, sin él")
+  expect(ES.FarmUI.ACTIVITY_ICON.dungeon:find("Dungeon", 1, true), "icono propio")
+  expect_eq(ES.FarmUI.ActivityName("dungeon"), ES.L["Mazmorra"], "su nombre en el filtro")
+end)
+
+test("runs de una mazmorra: más de Farm.OUTSIDE_MAX fuera no se cuenta como reinicio", function()
+  IN_INSTANCE, INSTANCE = true, { id = ZF_ID, name = "Zul'Farrak" }
+  SetPlayerMap(nil)
+  local cur = Farm.Start()
+  Loot({ { SILK, 1 } })
+  Wait(600)
+  LeaveZF()
+  Wait(Farm.OUTSIDE_MAX + 60)
+  EnterZF()
+  Wait(60)
+  local _, seg = Act(cur, ZF, "mobs")
+  Farm.Stop()
+  IN_INSTANCE, INSTANCE = false, nil
+  expect_eq(seg.runs, 2, "runs")
+  expect_eq(seg.time, 660, "sin el rato fuera")
+end)
+
+---------------------------------------------------------------------------
 -- Qué criaturas se despojan (acts.mobs, por el npcID del GUID): el mapa de la vista de
 -- detalle pinta solo sus sitios
 ---------------------------------------------------------------------------
@@ -430,6 +581,15 @@ test("el npcID sale del GUID: criaturas y vehículos sí; objetos, mascotas y bo
   expect_eq(Farm.NpcID(NODE), nil, "veta")
   expect_eq(Farm.NpcID("Pet-0-1-0-0-416-0000000004"), nil, "mascota")
   expect_eq(Farm.NpcID(BAG_ITEM), nil, "objeto de las bolsas")
+  -- (en mazmorras el GUID del botín puede ser secreto: ni se lee; ver vendors)
+  local SECRET = setmetatable({}, { __index = function() error("secreto indexado", 2) end })
+  local secret = issecretvalue
+  issecretvalue = function(v) return rawequal(v, SECRET) end
+  local ok, id = pcall(Farm.NpcID, SECRET)
+  local okC, act = pcall(Farm.Classify, SECRET)
+  issecretvalue = secret
+  expect(ok and id == nil, "GUID secreto: %s", tostring(id))
+  expect(okC and act == "mobs", "GUID secreto al clasificar: %s", tostring(act))
   expect_eq(Farm.NpcID(nil), nil, "sin GUID")
   expect_eq(Farm.NpcID("Creature-roto"), nil, "roto")
 end)
@@ -500,14 +660,7 @@ test("el recorrido: un punto al empezar y cada 5 s si te mueves, redondeado a 3 
   -- Sin posición (cueva, instancia): nada
   At(nil)
   expect_eq(Farm.SamplePath(), false, "sin posición")
-  -- En pausa no apunta ni corre el reloj
-  Farm.Pause()
-  At(0.9, 0.9)
-  expect_eq(Farm.SamplePath(), false, "en pausa")
-  RunTimers(30)
-  expect_eq(#p / 2, 5, "nada en pausa")
   -- Otra zona: su propia lista
-  Farm.Resume()
   Zone(UNGORO, "Un'Goro")
   At(0.3, 0.3)
   Farm.SamplePath()
@@ -803,6 +956,29 @@ test("un objeto sin precio de AH vale lo del vendedor; y el mayor de los dos", f
   expect_eq(source, "ah", "origen")
 end)
 
+test("una caja que se abre vale lo que trae de media, no su precio (container-contents-value)", function()
+  local BOX = 999001
+  ES.Data.Containers[BOX] = { m = 150, i = { [LINEN] = 2, [SILK] = 0.5 } }
+  SetPrice(LINEN, 100)
+  SetPrice(SILK, 1000)
+  SetPrice(BOX, 5000) -- (aunque alguien la venda: cuenta lo de dentro)
+  local v, source = Farm.ItemValue(BOX)
+  expect_near(v, 150 + 2 * 95 + 0.5 * 950, 0.01, "dinero + cada objeto × su cantidad × su precio")
+  expect_eq(source, "contents", "origen")
+  local box = Farm.Contents(BOX)
+  expect_eq(box.items[1].itemID, SILK, "lo que suele traer, de más a menos valor")
+  expect_near(box.items[2].value, 190, 0.01, "valor de lo que trae")
+  expect_eq(Farm.OtherSource(BOX), nil, "el clic derecho no cambia el precio de una caja")
+  expect_eq(Farm.Contents(LINEN), nil, "lo que no se abre no tiene contenido")
+  -- La de verdad: la Mithril Bound Trunk de la pesca de Azshara (1,5 s y Bolt of Mageweave...)
+  local trunk = ES.Data.Containers[21228]
+  expect_eq(trunk and trunk.m, 150, "Mithril Bound Trunk: dinero")
+  expect(trunk and (trunk.i[4339] or 0) > 0.5, "Mithril Bound Trunk: Bolt of Mageweave")
+  SetPrice(4339, 2000)
+  expect(Farm.ItemValue(21228) > 1500, "la Mithril Bound Trunk ya no vale 0")
+  ES.Data.Containers[BOX] = nil
+end)
+
 test("con 40 s no hay oro por hora; con 60 s sí", function()
   expect_eq(Farm.PerHour(1000, 40), nil, "40 s")
   expect_near(Farm.PerHour(1000, 60), 60000, 0.01, "60 s")
@@ -1013,7 +1189,8 @@ for _, state in ipairs({ "empty", "scan", "full" }) do
     OpenPage("farm")
     local page = ES:GetMainFrame().pages.farm
     expect(page:IsShown(), "la página no se ve")
-    expect_eq(page.panel:GetText(), "Panel", "botón")
+    -- (la primera vez, el panel se abre solo: el botón dice que lo oculta)
+    expect_eq(page.panel:GetText(), "Ocultar panel", "botón")
     -- (sin la app: el aviso de la comunidad, en la línea de estado)
     expect(page.status:GetText():find("disponibles con la app de Crafter's Journal", 1, true), "sin el aviso de la app: %s", page.status:GetText())
   end, { state = state })
@@ -1026,10 +1203,11 @@ test("la pestaña no graba: ni Empezar ni Pausa, ni reloj; su único botón abre
   expect_eq(page.pause, nil, "botón Pausa")
   expect_eq(page.panel, page.action, "el botón de la cabecera es el del panel")
   expect_eq(page:GetScript("OnUpdate"), nil, "reloj cada segundo")
-  page.panel:GetScript("OnClick")(page.panel)
-  expect(FarmUI.PanelShown(), "no abre el panel")
+  expect(FarmUI.PanelShown(), "la primera vez no se abre solo")
   page.panel:GetScript("OnClick")(page.panel)
   expect(not FarmUI.PanelShown(), "no cierra el panel")
+  page.panel:GetScript("OnClick")(page.panel)
+  expect(FarmUI.PanelShown(), "no abre el panel")
   -- Lo que se graba (desde el panel o Farm.lua) sale en Mis farmeos, no en Spots de farmeo
   SetMapInfo(TANARIS, "Tanaris", 3, 1414)
   Start()
@@ -1082,11 +1260,102 @@ test("pestaña sin la app y con sesiones guardadas: el aviso de la app y su tarj
   expect(not page.status:GetText():find("disponibles con la app", 1, true), "el aviso de la app en Mis farmeos")
 end)
 
+-- (farm-app-note-clickable) Sin la app, «disponibles con la app» de la línea de estado se pulsa y
+-- abre la ventana con el enlace de la app; con la app (o en Mis farmeos) no se pulsa
+test("sin la app, el aviso de la línea de estado se pulsa y da el enlace de la app", function()
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  expect(page.status:GetText():find("disponibles con la app", 1, true), "el aviso de la app")
+  local hit = expect(page.statusHit, "el aviso no se puede pulsar")
+  expect(hit:IsShown(), "el aviso no se puede pulsar")
+  hit:GetScript("OnEnter")(hit)
+  hit:GetScript("OnLeave")(hit)
+  hit:GetScript("OnClick")(hit)
+  local d = CraftersJournalReportDialog
+  d:GetScript("OnShow")(d)
+  expect_eq(d.kind, "app", "la ventana")
+  expect_eq(d.box:GetText(), ES.APP_URL, "no da el enlace de la app")
+  d:Hide()
+  page.dash.mine:GetScript("OnClick")(page.dash.mine)
+  expect(not hit:IsShown(), "se pulsa en Mis farmeos, sin el aviso")
+end)
+
+test("con la app, la línea de estado no se pulsa", function()
+  Community(3, { total = 3 }) -- (con todos: si faltan, se pulsa para la web, farm-more-on-web)
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  expect(not page.statusHit:IsShown(), "la línea de estado se pulsa con la app")
+end)
+
+-- (farm-dash-no-overlap, captura de Bruno 12-18) «My farms (5)» se montaba encima de «Top gold»: la fila de
+-- arriba (las dos vistas, el orden, el nivel y los iconos de actividad) cabe sin solaparse, con hueco
+test("la barra de Farmeo cabe sin solaparse: vistas, orden, nivel e iconos (farm-dash-no-overlap)", function()
+  Community(3)
+  OpenPage("farm")
+  local dash = ES:GetMainFrame().pages.farm.dash
+  local function W(f) return rawget(f, "_width") or 0 end
+  local icons = 0
+  for _, b in ipairs(dash.filters) do icons = icons + W(b) end
+  icons = icons + FarmUI.FILTER_GAP * (#dash.filters - 1)
+  for _, mode in ipairs({ "spots", "mine" }) do
+    local right = icons + FarmUI.LEVEL_GAP + W(dash.sort) + (mode == "spots" and (W(dash.level) + 6) or 0)
+    local left = W(dash.spots) + 4 + W(dash.mine)
+    local gap = ES.UI.LIST_WIDTH - right - left
+    expect(gap >= 6, "%s: «Mis farmeos» y el orden se solapan (hueco %d px)", mode, gap)
+  end
+  -- Y el texto de las vistas cabe en su botón en todos los idiomas (unos 6,5 px por letra, con «(99)»)
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    for _, key in ipairs({ "Spots de farmeo (%d)", "Mis farmeos (%d)" }) do
+      local s = string.format(lang == "es" and key or ES.Locales[lang][key], 99)
+      local n = select(2, s:gsub("[^\128-\191]", ""))
+      expect(n * 6.5 <= FarmUI.MODE_W - 8, "%s: «%s» no cabe en %d px", lang, s, FarmUI.MODE_W)
+    end
+  end
+end)
+
+-- (farm-more-on-web, Bruno 12-18) Con solo los de la semana parecía roto: el aviso dice que hay muchos
+-- más en la web y se pulsa para el enlace de /farms. Sin el número, sin membresía, y solo si faltan
+test("con solo los de la semana, «hay muchos más en la web» se pulsa y da el enlace de /farms (farm-more-on-web)", function()
+  Community(3)
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  local text = page.status:GetText()
+  expect(text:find("Estos son los spots de la semana. Hay muchos más en la web.", 1, true), "el aviso: %s", text)
+  local plain = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  expect(not plain:find("%d") and not plain:lower():find("miembro", 1, true) and not text:lower():find("membres", 1, true),
+    "con número o membresía: %s", plain)
+  local hit = page.statusHit
+  expect(hit:IsShown() and hit.kind == "farms", "el aviso no se pulsa")
+  ResetTooltip()
+  hit:GetScript("OnEnter")(hit)
+  expect(table.concat(TOOLTIP, "\n"):find("verlos en la web", 1, true), "tooltip:\n%s", table.concat(TOOLTIP, "\n"))
+  hit:GetScript("OnLeave")(hit)
+  hit:GetScript("OnClick")(hit)
+  local d = CraftersJournalReportDialog
+  d:GetScript("OnShow")(d)
+  expect_eq(d.box:GetText(), "https://crafterjournalforever.com/farms", "el enlace")
+  expect(not d.hide:IsShown(), "con «No volver a mostrar»")
+  for _, fs in ipairs({ d.title, d.text, d.label }) do
+    local s = fs:GetText() or ""
+    expect(not s:lower():find("membres", 1, true) and not s:find("Discord", 1, true), "texto de la ventana: %s", s)
+  end
+  d:Hide()
+  -- Con todos (miembro), ni aviso ni enlace
+  Community(3, { total = 3 })
+  ES:RenderFarm()
+  expect(not page.status:GetText():find("muchos más", 1, true) and not hit:IsShown(), "con todos sale el aviso")
+  for _, k in ipairs({ "Estos son los spots de la semana. Hay muchos más en la web.", "Clic: el enlace para verlos en la web.",
+      "En la web están todos los spots, con lo que rinden y lo que cae. Copia el enlace y ábrelo en tu navegador." }) do
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
+end)
+
 test("la línea de estado: los avisos de la comunidad; sin ellos, los precios", function()
   Community(3)
   OpenPage("farm")
   local page = ES:GetMainFrame().pages.farm
-  expect(page.status:GetText():find("47 farmeos más con la membresía.", 1, true), "los que faltan: %s", page.status:GetText())
+  expect(page.status:GetText():find("Estos son los spots de la semana. Hay muchos más en la web.", 1, true), "los que faltan: %s", page.status:GetText())
+  expect(not page.status:GetText():find("47", 1, true), "sin el número de los que faltan: %s", page.status:GetText())
   Community(3, { total = 3 })
   ES:RenderFarm()
   expect(page.status:GetText():find("Con los precios de tu último escaneo.", 1, true), "sin avisos: %s", page.status:GetText())
@@ -1095,7 +1364,7 @@ test("la línea de estado: los avisos de la comunidad; sin ellos, los precios", 
   expect(page.status:GetText():find("Sin escaneo de la AH", 1, true), "sin escaneo: %s", page.status:GetText())
   Community(3, { generated = NOW - 10 * 86400 })
   ES:RenderFarm()
-  expect(page.status:GetText():find("Datos de hace 10 días.", 1, true) and page.status:GetText():find("47 farmeos más", 1, true),
+  expect(page.status:GetText():find("Datos de hace 10 días.", 1, true) and page.status:GetText():find("Hay muchos más", 1, true),
     "dos avisos en una línea: %s", page.status:GetText())
 end)
 
@@ -1115,14 +1384,14 @@ test("sin la franja de cifras de arriba en las dos vistas; sigue la línea de pr
     if mode == "mine" then page.dash.mine:GetScript("OnClick")(page.dash.mine) end
     expect_eq(FarmUI.view.mode, mode, "vista")
     -- La línea de aviso sigue: en Spots, el de la comunidad; en Mis farmeos, la de los precios
-    local want = mode == "spots" and "farmeos más con la membresía." or "Con los precios de tu último escaneo."
+    local want = mode == "spots" and "Estos son los spots de la semana. Hay muchos más en la web." or "Con los precios de tu último escaneo."
     expect(page.status:GetText():find(want, 1, true), "%s: sigue la línea de aviso: %s", mode, page.status:GetText())
     local text = AllText()
     for _, word in ipairs(no) do expect(not text:find(word, 1, true), "%s: sigue «%s»", mode, word) end
   end
 end)
 
-test("tarjeta de tus farmeos: oro por hora, valor del botín y la hilera con lo que cae", function()
+test("tarjeta de tus farmeos: como la de la comunidad, oro por hora, «N farmeos» y la hilera (farm-mine-like-spots)", function()
   ITEM_INFO[COPPER_ORE] = { name = "Copper Ore", sell = 10 }
   ITEM_INFO[LINEN] = { name = "Linen Cloth", sell = 1 }
   ES.db.scans[ES:RealmKey()].items[COPPER_ORE], ES.db.scans[ES:RealmKey()].items[LINEN] = nil, nil
@@ -1139,10 +1408,12 @@ test("tarjeta de tus farmeos: oro por hora, valor del botín y la hilera con lo 
   local card = Card(TANARIS .. ":mining")
   expect(card, "no hay tarjeta")
   expect(card.gold:GetText():find("/h", 1, true), "oro por hora: %s", card.gold:GetText())
-  -- (tus sesiones, tu tiempo y lo que sacaste)
-  expect_eq(card.source:GetText(), "1 sesiones · 30 min", "sesiones y tiempo")
-  expect_eq(card.valueLabel:GetText(), "Valor del botín", "etiqueta")
-  expect_eq(card.valueText:GetText(), ES.Money(204), "lo que sacaste: 100 + 4 + 100")
+  -- (como la de la comunidad: «N farmeos», sin sesiones · tiempo ni valor del botín; y baja)
+  expect_eq(card.farms:GetText(), "1 farmeo", "cuántos farmeos")
+  expect_eq(card.source:GetText(), "", "sesiones y tiempo")
+  expect_eq(card.valueLabel:GetText(), "", "etiqueta del valor")
+  expect_eq(card.valueText:GetText(), "", "valor del botín")
+  expect_eq(rawget(card, "_height"), FarmUI.CARD_H_SPOTS, "la tarjeta tuya no es la baja")
   expect(card.items[1]:IsShown() and card.items[2]:IsShown() and not card.items[3]:IsShown(), "la hilera: dos objetos")
   expect_eq(card.items[1].itemID, COPPER_ORE, "primer objeto")
   ResetTooltip()
@@ -1166,41 +1437,87 @@ local function SessionRows(page)
   return out
 end
 
-test("Mis farmeos: el detalle trae tus sesiones; clic no hace nada, clic derecho borra", function()
+test("Mis farmeos: el detalle es como el de un spot: media, mejor, visor de tus runs y «Borrar» con confirmación (farm-mine-like-spots)", function()
   SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+  ITEM_INFO[COPPER_ORE] = { name = "Copper Ore", sell = 10 }
+  ES.db.scans[ES:RealmKey()].items[COPPER_ORE] = nil
   local farm = Farm.DB()
-  farm.sessions[1] = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 10 }, 0, 1800)
-  farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 4 }, 0, 600)
+  -- (de 45 min o más: las dos pueden ser «el mejor», elevate-farm-ui)
+  farm.sessions[1] = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 20 }, 0, 3600)
+  farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 18 }, 0, 2700)
   farm.sessions[3] = Fake(3, UNGORO, "mining", { [COPPER_ORE] = 4 }, 0, 600)
   OpenPage("farm")
   local page = ES:GetMainFrame().pages.farm
   page.dash.mine:GetScript("OnClick")(page.dash.mine)
   local key = TANARIS .. ":mining"
-  expect_eq(#SessionRows(page), 0, "sesiones sin abrir el detalle")
   local card = Card(key)
   card:GetScript("OnClick")(card)
   expect_eq(FarmUI.view.detail, key, "detalle abierto")
-  expect_eq(#SessionRows(page), 2, "las dos sesiones de Tanaris, no la de Un'Goro")
-  expect(DetailText():find("Sesiones en Tanaris", 1, true), "el título de la lista")
-  -- (sin «no compartir»: el clic no marca nada y el tooltip solo dice borrar)
-  local row = SessionRows(page)[1]
-  row:GetScript("OnClick")(row, "LeftButton")
-  expect_eq(farm.sessions[2].noShare, nil, "noShare")
-  ResetTooltip()
-  row:GetScript("OnEnter")(row)
-  local tip = table.concat(TOOLTIP, "\n")
-  expect(tip:find("Clic derecho: borrarla.", 1, true), "tooltip:\n%s", tip)
-  expect(not tip:find("compart", 1, true), "tooltip con compartir:\n%s", tip)
-  -- (la más nueva arriba: la 2)
-  SessionRows(page)[1]:GetScript("OnClick")(SessionRows(page)[1], "RightButton")
-  expect_eq(#farm.sessions, 2, "borrada")
-  expect_eq(farm.sessions[1].id, "fake1", "la que queda")
-  expect_eq(#SessionRows(page), 1, "ya no sale")
+  local d = page.detail
+  -- Las casillas y el visor, como un spot de la comunidad; sin la lista de sesiones repetida
+  local text = DetailText()
+  expect(text:find("Media de 2 farmeos", 1, true), "la media de tus dos runs de Tanaris:\n%s", text)
+  expect(text:find("Mejor farmeo", 1, true), "el mejor farmeo")
+  expect(not text:find("Sesiones en Tanaris", 1, true), "sigue la lista de sesiones")
+  -- (Bruno 12-16) «Lo que cae» siempre a la vista y, debajo, tus runs una a una
+  expect(d.runBar:IsShown() and d.lootPanel:IsShown() and d.runBox:IsShown(), "«Lo que cae» y, debajo, el visor")
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 2", "las dos de Tanaris, no la de Un'Goro")
+  expect(d.runBest:IsShown(), "el primero por oro es el mejor")
+  expect(d.runInfo:GetText():find("Nv 60", 1, true), "nivel: %s", d.runInfo:GetText())
+  -- (la mejor: 18 en 45 min = 24/h > 20 en 1 h = 20/h)
+  expect(d.runInfo:GetText():find(ES.Money(240), 1, true), "oro por hora de la mejor: %s", d.runInfo:GetText())
+  expect(d.runRows[1]:IsShown() and d.runRows[1].cols[2]:GetText() == "18", "su botín: 18 de cobre")
+  d.runNext:GetScript("OnClick")(d.runNext)
+  expect_eq(d.runTitle:GetText(), "Farmeo 2 de 2", "la flecha pasa a la otra")
+  expect_eq(d.runRows[1].cols[2]:GetText(), "20", "la otra: 20 de cobre")
+  -- Borrar: el primer clic pide confirmar y no borra
+  expect(d.runDelete:IsShown(), "sin «Borrar»")
+  expect_eq(d.runDelete:GetText(), "Borrar", "botón")
+  d.runDelete:GetScript("OnClick")(d.runDelete)
+  expect_eq(#farm.sessions, 3, "borrada sin confirmar")
+  expect_eq(d.runDelete:GetText(), "¿Seguro? Pulsa otra vez", "pide confirmar")
+  -- (pasar a otra run quita la confirmación)
+  d.runPrev:GetScript("OnClick")(d.runPrev)
+  expect_eq(d.runDelete:GetText(), "Borrar", "la confirmación sigue en otra run")
+  d.runNext:GetScript("OnClick")(d.runNext)
+  d.runDelete:GetScript("OnClick")(d.runDelete)
+  d.runDelete:GetScript("OnClick")(d.runDelete)
+  expect_eq(#farm.sessions, 2, "no se borró")
+  expect_eq(farm.sessions[1].id, "fake2", "borró la que se veía (la 1, la de 20 de cobre)")
   expect_eq(FarmUI.view.detail, key, "sigue en el detalle")
+  -- (queda una: sin flechas ni orden)
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 1", "queda una")
+  expect(not d.runPrev:IsShown() and not d.runNext:IsShown() and not d.sortGold:IsShown(), "con una sola, sin flechas ni orden")
+  expect(d.runDelete:IsShown(), "«Borrar» de la única")
   -- (borrada la última: vuelve a las tarjetas)
-  SessionRows(page)[1]:GetScript("OnClick")(SessionRows(page)[1], "RightButton")
+  d.runDelete:GetScript("OnClick")(d.runDelete)
+  d.runDelete:GetScript("OnClick")(d.runDelete)
   expect_eq(FarmUI.view.detail, nil, "sin sesiones, el spot ya no está")
   expect(page.dash:IsShown(), "las tarjetas")
+end)
+
+test("tus runs: una sesión que pasa dos veces por la zona cuenta un farmeo; sin nivel, sin «Nv» (farm-mine-like-spots)", function()
+  local farm = Farm.DB()
+  local s = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 2 }, 0, 600)
+  s.level = 0
+  s.segs[2] = { mapID = UNGORO, zone = "U", time = 300, acts = { mining = { money = 0, items = { [COPPER_ORE] = 1 } } } }
+  s.segs[3] = { mapID = TANARIS, zone = "Z", time = 600, acts = { mining = { money = 5, items = { [COPPER_ORE] = 3 } } } }
+  farm.sessions[1] = s
+  farm.sessions[2] = Fake(2, TANARIS, "mining", { [COPPER_ORE] = 1 }, 0, 30) -- (menos de un minuto: fuera)
+  local row
+  for _, r in ipairs(Farm.Zones()) do if r.mapID == TANARIS then row = r end end
+  expect_eq(row.sessions, 2, "una por sesión, no por tramo")
+  local runs = Farm.SpotRuns(TANARIS, "mining")
+  expect_eq(#runs.samples, 1, "la de 30 s no es una run")
+  local r = runs.samples[1]
+  expect_eq(r.seconds, 1200, "los dos tramos de Tanaris")
+  expect_eq(r.money, 5, "dinero")
+  expect_eq(r.items[1].count, 5, "objetos de los dos tramos")
+  expect_eq(r.sessionID, "fake1", "la sesión")
+  local rows = ES.FarmData.Runs(runs).rows
+  expect_eq(rows[1].sessionID, "fake1", "Runs pasa la sesión")
+  expect(not rows[1].items[1].rare, "tus objetos no son raros (cuentan en su oro por hora, como en tu media)")
+  expect(not FarmUI.RunInfo(rows[1]):find("Nv", 1, true), "«Nv 0»: %s", FarmUI.RunInfo(rows[1]))
 end)
 
 test("/cj farm abre el panel y otra vez lo cierra", function()
@@ -1262,41 +1579,99 @@ test("el panel: zona, tiempo, las cuatro fichas, el dinero y la lista del botín
   Loot({ { LINEN, 5 } }, { money = 100 })
   FarmUI.RenderPanel()
   expect(panel.zone:GetText():find("Tanaris", 1, true), "zona: %s", panel.zone:GetText())
-  expect_eq(panel.status:GetText(), "En marcha", "estado")
+  -- (elevate-farm-ui, la maqueta: zona y reloj arriba; el estado es el color del reloj)
+  expect_eq(panel.state, "running", "estado")
+  expect_eq(panel.status:GetText(), "", "sin línea de estado con sesión")
   expect_eq(panel.clock:GetText(), "0:40", "tiempo")
-  expect_eq(panel.tiles.count.value:GetText(), "5", "objetos")
+  -- (sin fichas ni líneas sueltas: la cifra grande y la lista; farm-panel-essentials)
+  expect(panel.tiles == nil and panel.money == nil, "siguen las fichas o el dinero despojado")
   expect_eq(FarmUI.Summary().value, 200, "total farmeado: 5 × 20 + 100")
-  expect_eq(panel.tiles.value.value:GetText(), ES.Money(200), "ficha del total")
-  expect_eq(panel.money:GetText(), ES.Money(100), "dinero despojado")
-  -- (con menos de 1 min, sin «por hora» y su nota)
-  expect_eq(panel.tiles.perHour.value:GetText(), "", "con 40 s sale oro por hora")
-  expect_eq(panel.tiles.perHour.note:GetText(), "tras 1 min", "nota del oro por hora")
-  expect_eq(panel.tiles.countPerHour.note:GetText(), "tras 1 min", "nota de objetos por hora")
-  expect_eq(#panel.lines, 1, "filas")
+  expect(panel.sub == nil and panel.looted == nil and panel.items == nil, "siguen «Llevas», «Dinero despojado» u «objetos»")
+  -- (desde el primer despojo, sin esperar al minuto: el primer minuto cuenta entero, 200 × 60;
+  -- farm-panel-essentials, Bruno 12-18)
+  expect(panel.gold:GetText():find(ES.Money(200 * 60), 1, true), "con 40 s, oro por hora: %s", panel.gold:GetText())
+  expect_eq(panel.goldNote:GetText(), "", "sin «tras 1 min»")
+  expect_eq(FarmUI.LiveRate(0, 40), nil, "sin nada aún, sin cifra")
+  expect_eq(FarmUI.LiveRate(1, 5), 60, "un bicho a los 5 s: 60/h, no 720/h")
+  expect_eq(FarmUI.LiveRate(3, 1800), 6, "pasado el minuto, el de verdad")
+  expect_eq(#panel.lines, 2, "filas: el lino y el dinero suelto")
   local line = panel.lines[1]
   expect_eq(line.itemID, LINEN, "objeto de la fila")
   expect_eq(line.count, "x5", "cantidad")
   expect(line.value:find(" v", 1, true), "a precio de vendedor sin la v: %s", line.value)
   expect(panel.rows[1]:IsShown() and panel.rows[1].itemID == LINEN, "la fila no se ve")
+  expect(panel.lines[2].itemID == nil and panel.lines[2].title == "Dinero suelto" and panel.lines[2].value == ES.Money(100),
+    "el dinero suelto, la última fila: %s %s", tostring(panel.lines[2].title), tostring(panel.lines[2].value))
   Wait(20)
   FarmUI.RenderPanel()
-  expect_eq(panel.tiles.countPerHour.value:GetText(), "300", "objetos por hora con 60 s")
-  expect_eq(panel.tiles.perHour.value:GetText(), ES.Money(200 * 60), "oro por hora con 60 s")
-  expect_eq(panel.tiles.perHour.note:GetText(), "", "nota con 60 s")
-  expect_eq(panel.pause:GetText(), "Pausa", "botón de pausa")
+  expect(panel.gold:IsShown() and panel.gold:GetText():find(ES.Money(200 * 60), 1, true), "oro por hora con 60 s, en grande: %s", panel.gold:GetText())
+  expect_eq(panel.goldNote:GetText(), "", "nota con 60 s")
+  expect_eq(panel.start:GetText(), "Terminar", "con sesión, «Terminar»")
+  -- (remove-farm-pause) sin botón de pausa: Terminar a la izquierda y «...» a su lado
+  expect_eq(panel.pause, nil, "sigue el botón de pausa")
+  expect_eq(rawget(panel.start, "_points")[1][1], "BOTTOMLEFT", "Terminar, el primero")
+  expect_eq(rawget(panel.reset, "_points")[1][2], panel.start, "Reiniciar junto a Terminar")
   expect(panel.reset:IsEnabled(), "Reiniciar apagado con sesión")
-  panel.pause:GetScript("OnClick")(panel.pause)
-  expect_eq(Farm.State(), "paused", "Pausa")
-  expect_eq(panel.status:GetText(), "En pausa", "estado en pausa")
-  expect_eq(panel.pause:GetText(), "Reanudar", "el botón pasa a Reanudar")
   panel.start:GetScript("OnClick")(panel.start)
   expect_eq(Farm.State(), nil, "Parar")
   expect_eq(#ES.db.farm.sessions, 1, "guardada en A1 al parar")
-  -- Sin sesión: la última en el estado, y los botones de la sesión apagados
-  expect(panel.status:GetText():find("Última:", 1, true), "sin la última: %s", panel.status:GetText())
-  expect_eq(panel.clock:GetText(), "1:00", "tiempo de la última")
-  expect(not panel.pause:IsEnabled() and not panel.reset:IsEnabled(), "Pausa o Reiniciar encendidos sin sesión")
+  -- Sin sesión: sin la última (farm-panel-essentials), y los botones de la sesión apagados
+  expect_eq(panel.status:GetText(), "", "sigue la última")
+  -- (Bruno 12-16: título corto y sin reloj; el largo se cortaba y el reloj parecía de una sesión en marcha)
+  expect_eq(panel.zone:GetText(), "Sin sesión", "el título sin sesión")
+  expect_eq(panel.clock:GetText(), "", "reloj sin sesión")
+  expect(not panel.reset:IsEnabled(), "Reiniciar encendido sin sesión")
   expect_eq(panel.empty:GetText(), "Pulsa Empezar y farmea.", "lista vacía")
+  expect(not panel.gold:IsShown() and not panel.stats.kills.value:IsShown(), "sin sesión, sin la cifra grande")
+end)
+
+-- (promote-app-in-addon) Al parar una sesión guardada sin la app, el panel dice cómo
+-- compartirla y abre la ventana de la descarga; se va al empezar otra, con «No volver a
+-- mostrar» y con la app
+test("el panel: tras parar sin la app, «Compártela: instala la app» abre la descarga", function()
+  local savedPrices, savedCommunity = CraftersJournalPrices, CraftersJournalCommunity
+  local ok, err = pcall(function()
+    CraftersJournalPrices, CraftersJournalCommunity = nil, nil
+    ITEM_INFO[LINEN] = { name = "Linen Cloth", sell = 20 }
+    SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+    SetPlayerMap(TANARIS)
+    FarmUI.ShowPanel()
+    local panel = FarmUI.Panel()
+    panel.start:GetScript("OnClick")(panel.start)
+    expect(not panel.appNudge:IsShown(), "la línea de la app sale con la sesión en marcha")
+    Loot({ { LINEN, 5 } })
+    Wait(60)
+    panel.start:GetScript("OnClick")(panel.start)
+    expect_eq(#ES.db.farm.sessions, 1, "no se guardó")
+    expect(panel.appNudge:IsShown(), "sin la app, tras parar no sale la línea de la app")
+    expect_eq(panel.appNudge.text:GetText(), "Compártela: instala la app de Crafter's Journal", "texto")
+    panel.appNudge:GetScript("OnEnter")(panel.appNudge)
+    panel.appNudge:GetScript("OnLeave")(panel.appNudge)
+    panel.appNudge:GetScript("OnClick")(panel.appNudge)
+    local d = CraftersJournalReportDialog
+    d:GetScript("OnShow")(d)
+    expect_eq(d.box:GetText(), ES.APP_URL, "no abre la descarga de la app")
+    d:Hide()
+    -- Otra sesión: fuera; parada sin botín: no vuelve
+    panel.start:GetScript("OnClick")(panel.start)
+    expect(not panel.appNudge:IsShown(), "sigue con otra sesión en marcha")
+    panel.start:GetScript("OnClick")(panel.start)
+    expect(not panel.appNudge:IsShown(), "sale tras una sesión sin botín (no se guarda)")
+    -- Con «No volver a mostrar», fuera al momento
+    panel.start:GetScript("OnClick")(panel.start)
+    Loot({ { LINEN, 1 } })
+    panel.start:GetScript("OnClick")(panel.start)
+    expect(panel.appNudge:IsShown(), "no sale tras la segunda sesión guardada")
+    ES:SetAppPromoHidden(true)
+    expect(not panel.appNudge:IsShown(), "sigue con «No volver a mostrar»")
+    ES:SetAppPromoHidden(false)
+    -- Con la app, nunca
+    CraftersJournalCommunity = { v = 1 }
+    FarmUI.RenderPanel()
+    expect(not panel.appNudge:IsShown(), "sale con la app")
+  end)
+  CraftersJournalPrices, CraftersJournalCommunity = savedPrices, savedCommunity
+  if not ok then error(err, 0) end
 end)
 
 test("el panel: clic derecho cuenta un objeto al precio del vendedor y otra vez al de la AH", function()
@@ -1333,7 +1708,7 @@ test("el panel: clic derecho cuenta un objeto al precio del vendedor y otra vez 
   expect_eq(Act(saved, TANARIS, "mobs").items[LINEN], 2, "cantidad guardada")
 end)
 
-test("el panel: Reiniciar borra lo contado sin guardarlo y sigue en marcha o en pausa", function()
+test("el panel: Reiniciar borra lo contado sin guardarlo y sigue en marcha", function()
   ITEM_INFO[LINEN] = { name = "Linen Cloth", sell = 20 }
   local first = Start()
   FarmUI.ShowPanel()
@@ -1352,13 +1727,6 @@ test("el panel: Reiniciar borra lo contado sin guardarlo y sigue en marcha o en 
   -- Sigue grabando
   Loot({ { LINEN, 1 } })
   expect_eq(FarmUI.Summary().items[1].count, 1, "tras reiniciar no graba")
-  -- En pausa, sigue en pausa
-  Farm.Pause()
-  Farm.Reset()
-  expect_eq(Farm.State(), "paused", "en pausa pasa a en marcha")
-  expect_eq(#FarmUI.Summary().items, 0, "en pausa no borra")
-  Loot({ { LINEN, 1 } })
-  expect_eq(#FarmUI.Summary().items, 0, "en pausa graba")
   -- Sin sesión no hace nada
   Farm.Stop()
   expect_eq(Farm.Reset(), nil, "sin sesión crea una")
@@ -1407,11 +1775,13 @@ test("el panel: la flecha lo pliega en una barra y se recuerda tras recargar", f
   Reload()
   expect(FarmUI.Mini() and FarmUI.Mini():IsShown(), "tras recargar no sale plegado")
   expect(not FarmUI.Panel():IsShown(), "tras recargar sale desplegado")
-  -- /cj farm lo cierra entero; otra vez, plegado
+  -- /cj farm con la barra lo despliega (farm-panel-essentials); otra vez, lo cierra
   SlashCmdList.CRAFTERSJOURNAL("farm")
-  expect(not FarmUI.PanelShown(), "/cj farm no cierra la barra")
+  expect(FarmUI.Panel():IsShown() and not FarmUI.Mini():IsShown(), "/cj farm no despliega la barra")
   SlashCmdList.CRAFTERSJOURNAL("farm")
-  expect(FarmUI.Mini():IsShown(), "/cj farm no abre la barra")
+  expect(not FarmUI.PanelShown(), "/cj farm no lo cierra")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  FarmUI.SetCollapsed(true)
   FarmUI.Mini().expand:GetScript("OnClick")(FarmUI.Mini().expand)
   expect(FarmUI.Panel():IsShown() and not FarmUI.Mini():IsShown(), "no se despliega")
   expect_eq(ES.db.farmPanel.collapsed, nil, "desplegado guardado")
@@ -1463,6 +1833,98 @@ test("el panel recuerda su sitio y sigue abierto tras recargar", function()
 end)
 
 ---------------------------------------------------------------------------
+-- Que el panel no se pierda (farm-panel-discoverable)
+---------------------------------------------------------------------------
+test("primera vez en la pestaña: el panel se abre solo con el aviso sobre Empezar; luego ya no", function()
+  expect(not FarmUI.PanelShown(), "abierto al entrar al juego")
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  expect(FarmUI.Panel() and FarmUI.Panel():IsShown(), "no se abre la primera vez")
+  expect_eq(ES.db.farmPanel.seen, true, "no se guarda que ya lo vio")
+  local tip = FarmUI.Tip()
+  expect(tip and tip:IsShown(), "sin el aviso")
+  expect(tip.text:GetText():find("Empezar", 1, true) and tip.text:GetText():find("oro por hora", 1, true), "texto: %s", tip.text:GetText())
+  -- Se cierra y se vuelve a la pestaña: ni panel ni aviso
+  FarmUI.HidePanel()
+  page:Hide()
+  page:GetScript("OnShow")(page)
+  expect(not FarmUI.PanelShown(), "se vuelve a abrir solo")
+  -- Tras recargar, tampoco
+  Reload()
+  OpenPage("farm")
+  expect(not FarmUI.PanelShown(), "se abre solo tras recargar")
+  -- Y quien ya lo había abierto con /cj farm, nunca
+  ES.db.farmPanel = nil
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  ES:GetMainFrame().pages.farm:GetScript("OnShow")(ES:GetMainFrame().pages.farm)
+  expect(not FarmUI.PanelShown(), "se abre solo tras abrirlo con /cj farm")
+end)
+
+test("botón de la pestaña: «¡A farmear!» con el panel oculto, «Ocultar panel» a la vista", function()
+  ES.db.farmPanel = { seen = true }
+  OpenPage("farm")
+  local b = ES:GetMainFrame().pages.farm.panel
+  expect_eq(b:GetText(), "¡A farmear!", "oculto")
+  b:GetScript("OnClick")(b)
+  expect_eq(b:GetText(), "Ocultar panel", "abierto con el botón")
+  local panel = FarmUI.Panel()
+  panel.CloseButton:GetScript("OnClick")(panel.CloseButton)
+  expect_eq(b:GetText(), "¡A farmear!", "cerrado con la X")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect_eq(b:GetText(), "Ocultar panel", "abierto con /cj farm")
+  panel.collapse:GetScript("OnClick")(panel.collapse)
+  expect_eq(b:GetText(), "Ocultar panel", "plegado")
+  -- (plegado, /cj farm lo despliega; otra vez, lo cierra: farm-panel-essentials)
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect_eq(b:GetText(), "Ocultar panel", "desplegado con /cj farm")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect_eq(b:GetText(), "¡A farmear!", "cerrado con /cj farm")
+end)
+
+test("aviso de la primera vez: se va con su X, con Empezar y al cerrar o plegar el panel", function()
+  OpenPage("farm")
+  local tip = FarmUI.Tip()
+  tip.close:GetScript("OnClick")(tip.close)
+  expect(not tip:IsShown(), "la X no lo cierra")
+  FarmUI.ShowTip()
+  local panel = FarmUI.Panel()
+  panel.start:GetScript("OnClick")(panel.start)
+  expect(Farm.Current(), "Empezar no empieza")
+  expect(not tip:IsShown(), "Empezar no lo cierra")
+  FarmUI.ShowTip()
+  panel.collapse:GetScript("OnClick")(panel.collapse)
+  FarmUI.SetCollapsed(false)
+  expect(not tip:IsShown(), "sigue tras plegar")
+  FarmUI.ShowTip()
+  FarmUI.HidePanel()
+  FarmUI.ShowPanel()
+  expect(not tip:IsShown(), "sigue tras cerrar")
+end)
+
+test("«?» del panel: cómo funciona, una línea por botón, sin membresía ni pagos", function()
+  FarmUI.ShowPanel()
+  local help = FarmUI.Panel().help
+  expect(help and help:IsShown(), "sin el botón «?»")
+  for k in pairs(TOOLTIP) do TOOLTIP[k] = nil end
+  help:GetScript("OnEnter")(help)
+  local text = table.concat(TOOLTIP, "\n")
+  for _, want in ipairs({ "Empezar", "Reiniciar", "Zonas", "la app las comparte" }) do
+    expect(text:find(want, 1, true), "sin «%s»:\n%s", want, text)
+  end
+  expect(not text:find("Pausa", 1, true), "la ayuda aún habla de la pausa:\n%s", text)
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    ES:SetLanguage(lang)
+    for _, line in ipairs(FarmUI.HelpLines()) do
+      local low = line:lower()
+      for _, bad in ipairs({ "membres", "member", "mitglied", "pago", "pay", "€" }) do
+        expect(not low:find(bad, 1, true), "%s: habla de membresía o pagos: %s", lang, line)
+      end
+    end
+  end
+end)
+
+---------------------------------------------------------------------------
 -- Los tres estados de la comunidad y sus textos (D7)
 ---------------------------------------------------------------------------
 test("comunidad sin app: el aviso de la app; formato nuevo: actualizar", function()
@@ -1491,12 +1953,21 @@ local function CommunityRows(lines)
   return n
 end
 
-test("comunidad: 3 de 50 enseña 3 con su oro por hora y «47 farmeos más»", function()
+test("comunidad: 3 de 50 enseña 3 con su oro por hora y «hay más», sin decir cuántos", function()
   ITEM_INFO[LIGHT_LEATHER] = { name = "Light Leather", sell = 10 }
   Community(3)
   local lines = FarmUI.CommunityLines()
   expect_eq(CommunityRows(lines), 3, "farmeos")
-  expect(Has(lines, "47 farmeos más con la membresía."), "los que faltan:\n%s", Titles(lines))
+  expect(Has(lines, "Estos son los spots de la semana. Hay muchos más en la web."), "los que faltan:\n%s", Titles(lines))
+  -- El total de publicados no se enseña (hide-farm-total-nonmembers): ningún aviso lleva números
+  for _, l in ipairs(lines) do
+    if l.note then expect(not l.title:gsub("|c%x%x%x%x%x%x%x%x", ""):find("%d"), "aviso con número: %s", l.title) end
+  end
+  -- con uno solo, el mismo texto (sin número)
+  Community(3, { total = 4 })
+  expect(Has(FarmUI.CommunityLines(), "Estos son los spots de la semana. Hay muchos más en la web."), "uno más:\n%s", Titles(FarmUI.CommunityLines()))
+  Community(3)
+  lines = FarmUI.CommunityLines()
   expect(Has(lines, "de la semana"), "marcados de la semana")
   for _, l in ipairs(lines) do
     if l.community then
@@ -1510,7 +1981,7 @@ test("comunidad: todos, sin aviso de membresía; member = true con 3 de 50 ense�
   Community(5, { total = 5 })
   local lines = FarmUI.CommunityLines()
   expect_eq(CommunityRows(lines), 5, "farmeos")
-  expect(not Has(lines, "membresía"), "aviso de membresía con todos")
+  expect(not Has(lines, "Estos son los spots de la semana. Hay muchos más en la web."), "aviso de los que faltan con todos")
   Community(3, { member = true })
   expect_eq(CommunityRows(FarmUI.CommunityLines()), 3, "con member, los que trae el archivo")
 end)
@@ -1565,10 +2036,12 @@ test("en inglés: la pestaña y el panel salen en inglés", function()
   Community(3)
   OpenPage("farm")
   local page = ES:GetMainFrame().pages.farm
-  expect_eq(page.panel:GetText(), "Panel", "botón")
+  expect_eq(page.panel:GetText(), "Hide panel", "botón (la primera vez, el panel se abre solo)")
+  FarmUI.HidePanel()
+  expect_eq(page.panel:GetText(), "Let's farm!", "botón con el panel oculto")
   local text = AllText()
   -- (sin «Best spot» ni «This zone»: la franja de cifras ya no está, remove-farm-stats-strip)
-  for _, want in ipairs({ "Farming spots (3)", "My farms (1)", "47 more farms with the membership.",
+  for _, want in ipairs({ "Farming spots (3)", "My farms (1)", "There are many more on the website.",
       "Farming spots: where to farm" }) do
     expect(text:find(want, 1, true), "falta en inglés: %s", want)
   end
@@ -1580,10 +2053,10 @@ test("en inglés: la pestaña y el panel salen en inglés", function()
   local card = Card(TANARIS .. ":mining")
   card:GetScript("OnClick")(card)
   text = AllText() .. "\n" .. DetailText()
-  for _, want in ipairs({ "Mining", "Sessions in Tanaris", "1 sessions", "Loot value" }) do
+  for _, want in ipairs({ "Run 1 of 1", "What drops", "Average of 1 run", "Delete" }) do
     expect(text:find(want, 1, true), "falta en inglés: %s", want)
   end
-  for _, es in ipairs({ "Minería", "Tiempo farmeado", "Sesiones en", "sesiones ·", "Valor del botín" }) do
+  for _, es in ipairs({ "Minería", "Tiempo farmeado", "Farmeo 1 de", "Media de", "Borrar" }) do
     expect(not text:find(es, 1, true), "sigue en español: %s", es)
   end
   FarmUI.ShowPanel()
@@ -1618,7 +2091,22 @@ test("zona de farmeo: los de la comunidad y los tuyos, con sus objetos por hora"
   expect_eq(#ES.FarmData.ZoneFarms(nil), 0, "sin mapa")
 end)
 
+test("el aviso de zona está apagado: al entrar en una zona de farmeo no dice nada (remove-farm-zone-notice)", function()
+  -- (Bruno 12-17: «quita esta detección… lo haremos más adelante»)
+  expect_eq(FarmUI.ZONE_NOTICE, false, "el interruptor")
+  Community(1)
+  SetMapInfo(TANARIS + 1, "Tanaris", 3, 1414)
+  ClearChat()
+  SetPlayerMap(TANARIS + 1)
+  FireEvent("ZONE_CHANGED_NEW_AREA")
+  expect_eq(#PRINTS, 0, "avisa: " .. Chat())
+  expect(FarmUI.ZoneNotice(), "el texto del aviso se ha perdido (se retomará)")
+  SetPlayerMap(UNGORO)
+end)
+
+-- (los dos siguientes, con el interruptor encendido: lo que hará cuando se retome)
 test("al entrar en una zona de farmeo lo dice en el chat, una vez por zona", function()
+  FarmUI.ZONE_NOTICE = true
   Community(1)
   SetMapInfo(TANARIS + 1, "Tanaris", 3, 1414)
   SetMapInfo(UNGORO, "Un'Goro Crater", 3, 1414)
@@ -1636,9 +2124,12 @@ test("al entrar en una zona de farmeo lo dice en el chat, una vez por zona", fun
   SetPlayerMap(TANARIS + 1)
   FireEvent("ZONE_CHANGED_NEW_AREA")
   expect_eq(#PRINTS, 1, "al volver a la zona no repite")
+  FarmUI.ZONE_NOTICE = false
 end)
 
-test("el aviso de zona también con tus farmeos, sin la app; no en instancia; y se apaga en las opciones", function()
+-- (simplify-addon-options, Bruno 18-12: el aviso ya no tiene opción; si vuelve, sale siempre)
+test("el aviso de zona también con tus farmeos, sin la app; no en instancia", function()
+  FarmUI.ZONE_NOTICE = true
   local farm = Farm.DB()
   farm.sessions[1] = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 20 }, 100, 1800)
   SetMapInfo(TANARIS, "Tanaris", 3, 1414)
@@ -1648,13 +2139,12 @@ test("el aviso de zona también con tus farmeos, sin la app; no en instancia; y 
   FireEvent("ZONE_CHANGED_NEW_AREA")
   expect_eq(#PRINTS, 0, "en instancia")
   IN_INSTANCE = false
-  ES:SetOption("noFarmZoneNotice", false)
+  ES.db.noFarmZoneNotice = true -- (lo guardado de la opción quitada ya no cuenta)
   FireEvent("ZONE_CHANGED_NEW_AREA")
-  expect_eq(#PRINTS, 0, "con la opción apagada")
-  ES:SetOption("noFarmZoneNotice", true)
-  FireEvent("ZONE_CHANGED_NEW_AREA")
+  ES.db.noFarmZoneNotice = nil
   expect_eq(#PRINTS, 1, "con tus farmeos")
   expect(Chat():find("Minería", 1, true), "la actividad: %s", Chat())
+  FarmUI.ZONE_NOTICE = false
 end)
 
 test("la tarjeta de la zona en la que estás va primero, marcada «Estás aquí»", function()
@@ -1685,6 +2175,69 @@ test("la tarjeta de la zona en la que estás va primero, marcada «Estás aquí�
 end)
 
 ---------------------------------------------------------------------------
+-- El orden de las tarjetas: más oro por hora o lo más reciente (farm-sort-spots, Bruno 12-17)
+---------------------------------------------------------------------------
+test("orden de los spots: por oro por hora (tu zona delante) o por el farmeo más reciente; un solo selector", function()
+  ITEM_INFO[LIGHT_LEATHER] = { name = "Light Leather", sell = 10 }
+  local c = Community(3)
+  -- (el 1 da más oro y es el más viejo; el 3, el que menos y el más reciente; el 2, sin muestras)
+  c.farms[1].moneyPerHour, c.farms[2].moneyPerHour, c.farms[3].moneyPerHour = 9000, 5000, 1000
+  local function Sample(day) return { day = day, level = 60, seconds = 3600, moneyPerHour = 100, items = {} } end
+  c.farms[1].samples = { Sample(NOW - 30 * 86400), Sample(NOW - 20 * 86400) }
+  c.farms[3].samples = { Sample(NOW - 86400) }
+  SetPlayerMap(TANARIS)
+  local function Keys(list)
+    local t = {}
+    for i, sp in ipairs(list) do t[i] = sp.mapID - TANARIS end
+    return table.concat(t, ",")
+  end
+  expect_eq(Keys(ES.FarmData.Spots({ source = "community" })), "1,2,3", "por oro por hora")
+  expect_eq(Keys(ES.FarmData.Spots({ source = "community", sort = "recent" })), "3,1,2", "por fecha: el más reciente primero, sin fecha al final")
+  expect_eq(ES.FarmData.Spots({ source = "community", sort = "recent" })[2].recent, NOW - 20 * 86400, "la fecha del spot es la de su farmeo más reciente")
+  -- Por oro, tu zona va delante; por fecha manda la fecha
+  SetPlayerMap(TANARIS + 2)
+  expect_eq(Keys(ES.FarmData.Spots({ source = "community" })), "2,1,3", "tu zona delante")
+  expect_eq(Keys(ES.FarmData.Spots({ source = "community", sort = "recent" })), "3,1,2", "por fecha, sin adelantar tu zona")
+  SetPlayerMap(TANARIS)
+  -- El selector: un botón con el orden de ahora y un menú de dos
+  ES.FarmUI.SetSort(nil)
+  OpenPage("farm")
+  local dash = ES:GetMainFrame().pages.farm.dash
+  expect_eq(dash.sort.text:GetText(), "Más oro", "por defecto")
+  expect(not dash.sortMenu:IsShown(), "menú abierto")
+  dash.sort:GetScript("OnClick")(dash.sort)
+  expect(dash.sortMenu:IsShown() and #dash.sortMenu.options == 2, "el menú, con dos órdenes")
+  dash.sortMenu.options[2]:GetScript("OnClick")(dash.sortMenu.options[2])
+  expect(not dash.sortMenu:IsShown(), "elegir cierra el menú")
+  expect_eq(ES.FarmUI.Sort(), "recent", "orden elegido")
+  expect_eq(dash.sort.text:GetText(), "Recientes", "el botón dice el orden")
+  expect_eq(rawget(dash.sort, "_points")[1][2], dash.level, "junto al selector de nivel")
+  for _, k in ipairs({ "Más oro", "Recientes", "Primero el que más oro da por hora, o el farmeo más reciente." }) do
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
+  ES.FarmUI.SetSort(nil)
+  expect_eq(dash.sort.text:GetText(), "Más oro", "de vuelta")
+end)
+
+test("orden por fecha en Mis farmeos: tu sesión más reciente primero, y el selector sin hueco", function()
+  ITEM_INFO[COPPER_ORE] = { name = "Copper Ore", sell = 5 }
+  local farm = Farm.DB()
+  farm.sessions[1] = Fake(1, TANARIS, "mining", { [COPPER_ORE] = 90 }, 0, 1800)
+  farm.sessions[2] = Fake(2, UNGORO, "mining", { [COPPER_ORE] = 10 }, 0, 1800)
+  farm.sessions[1].ended, farm.sessions[2].ended = NOW - 5 * 86400, NOW - 3600
+  local gold = ES.FarmData.Spots({ source = "own" })
+  local recent = ES.FarmData.Spots({ source = "own", sort = "recent" })
+  expect_eq(recent[1].mapID, UNGORO, "la más reciente primero")
+  expect(gold[1].mapID ~= recent[1].mapID or gold[1].here, "por oro manda el oro")
+  OpenPage("farm")
+  local dash = ES:GetMainFrame().pages.farm.dash
+  dash.mine:GetScript("OnClick")(dash.mine)
+  expect(dash.sort:IsShown(), "sin selector en Mis farmeos")
+  expect_eq(rawget(dash.sort, "_points")[1][2], dash.filters[#dash.filters], "pegado a los filtros (sin selector de nivel)")
+  dash.spots:GetScript("OnClick")(dash.spots)
+end)
+
+---------------------------------------------------------------------------
 -- Tarjetas con lo de la comunidad y lo tuyo, filtros, sin saturación y el mapa de la zona
 ---------------------------------------------------------------------------
 test("sin saturación (hide-farm-crowding): ni en la tarjeta, ni en su tooltip, ni en el detalle, ni botón de orden", function()
@@ -1696,9 +2249,13 @@ test("sin saturación (hide-farm-crowding): ni en la tarjeta, ni en su tooltip, 
   expect_eq(spot.saturation, nil, "ni saturación")
   OpenPage("farm")
   local page = ES:GetMainFrame().pages.farm
-  expect_eq(page.dash.sort, nil, "botón de orden")
+  -- (farm-sort-spots: hay selector de orden, pero sin «menos gente»: solo oro por hora y recientes)
+  expect_eq(#FarmUI.SORTS, 2, "órdenes")
+  for _, b in ipairs(page.dash.sortMenu.options) do
+    expect(b.sort == false or b.sort == "recent", "orden de más: %s", tostring(b.sort))
+  end
   local card = Card(spot.key)
-  expect_eq(card.meter, nil, "medidor")
+  expect_eq(card.meter, nil, "medidor de saturación")
   expect_eq(card.valueLabel:GetText(), "", "fila vacía en una tarjeta de la comunidad")
   ResetTooltip()
   card:GetScript("OnEnter")(card)
@@ -1724,7 +2281,8 @@ test("sin jugadores, sesiones, horas ni «comunidad» en un spot (hide-farm-comm
   OpenPage("farm")
   local card = Card(spot.key)
   -- Los niveles y, detrás, si es orientativo o popular (farm-popularity-meter)
-  expect_eq(card.source:GetText():find("Niveles 44-60", 1, true), 1, "la tarjeta dice los niveles, como la web (farm-cards-like-web)")
+  -- Llega a 60: sin etiqueta de nivel en la tarjeta (farm-card-badges); los niveles, en el detalle
+  expect(not card.levelTag:IsShown(), "etiqueta de nivel en un spot que llega a 60")
   ResetTooltip()
   card:GetScript("OnEnter")(card)
   local tip = table.concat(TOOLTIP, "\n")
@@ -1737,7 +2295,8 @@ test("sin jugadores, sesiones, horas ni «comunidad» en un spot (hide-farm-comm
   expect_eq(m.figures.hours, nil, "horas de la comunidad en el modelo")
   card:GetScript("OnClick")(card)
   local detail = AllText()
-  expect(detail:find("Oro por hora", 1, true), "el detalle dice «Oro por hora»")
+  -- (el oro por hora del spot, en la casilla «Media de N farmeos», farm-detail-runs)
+  expect(detail:find("Media de 61 farmeos", 1, true), "el detalle dice «Media de 61 farmeos»")
   expect(detail:find("Tus sesiones", 1, true), "lo tuyo sigue")
   all = all .. "\n" .. detail
   for _, no in ipairs({ "28 jugadores", "Jugadores", "Horas", "74 h", "75 h", "comunidad" }) do
@@ -1745,73 +2304,133 @@ test("sin jugadores, sesiones, horas ni «comunidad» en un spot (hide-farm-comm
   end
 end)
 
-test("orientativo o popular con medidor: regla y lo que falta (farm-popularity-meter)", function()
+test("la regla de popular sigue en FarmData (el modelo del detalle), aunque ya no se enseña (farm-count-not-meter)", function()
   local FD = ES.FarmData
-  -- La regla: 3 sesiones y 2 horas, las dos (igual que isPopular de la web)
+  -- La regla de popular: 3 sesiones y 2 horas, las dos (igual que isPopular de la web)
   expect(FD.Popular({ sessions = 3, hours = 2 }), "3 sesiones y 2 h: popular")
-  expect(not FD.Popular({ sessions = 2, hours = 10 }), "2 sesiones: orientativo")
-  expect(not FD.Popular({ sessions = 4, hours = 0.5 }), "muchas sesiones cortas: orientativo")
-  expect(not FD.Popular({}), "sin datos: orientativo")
-  -- Un segmento por sesión hasta 3, y lo que falta
-  local function P(s, h)
-    local p = FD.Popularity({ sessions = s, hours = h })
-    return string.format("%s %d %d %d", tostring(p.popular), p.filled, p.missingSessions, p.missingMinutes)
-  end
-  expect_eq(P(0, 0), "false 0 3 120", "0 sesiones")
-  expect_eq(P(1, 0.5), "false 1 2 90", "1 sesión")
-  expect_eq(P(2, 2.5), "false 2 1 0", "2 sesiones con horas")
-  expect_eq(P(3, 1.3), "false 3 0 42", "3 sesiones sin horas")
-  expect_eq(P(3, 2), "true 3 0 0", "popular")
-  expect_eq(P(91, 64.5), "true 3 0 0", "muchas")
-  local H = function(s, h) return FarmUI.PopularityHelp({ sessions = s, hours = h }) end
-  expect_eq(H(2, 3), "Falta 1 muestra para Popular", "falta una")
-  expect_eq(H(1, 3), "Faltan 2 muestras para Popular", "faltan dos")
-  expect_eq(H(3, 1.5), "Faltan 30 min para Popular", "faltan minutos")
-  expect_eq(H(2, 1.5), "Falta 1 muestra y 30 min para Popular", "las dos cosas")
-  expect_eq(H(0, 0), "Faltan 3 muestras y 120 min para Popular", "nada")
-  expect_eq(H(4, 2), "Popular: 4 muestras de este sitio.", "popular")
-end)
-
-test("orientativo o popular con medidor: tarjeta, tooltip y detalle (farm-popularity-meter)", function()
-  Community(5)
-  local farms = CraftersJournalCommunity.farms
-  local cases = { { 0, 0, 0 }, { 1, 0.5, 1 }, { 2, 3, 2 }, { 3, 1.5, 3 }, { 3, 2, 3 } }
-  for i, c in ipairs(cases) do farms[i].sessions, farms[i].hours = c[1], c[2] end
-  OpenPage("farm")
-  local count = function(s, needle)
-    local n, at = 0, 1
-    while true do
-      local a, b = s:find(needle, at, true)
-      if not a then return n end
-      n, at = n + 1, b + 1
+  expect(not FD.Popular({ sessions = 2, hours = 10 }), "2 sesiones: no")
+  expect(not FD.Popular({ sessions = 4, hours = 0.5 }), "muchas sesiones cortas: no")
+  expect(not FD.Popular({}), "sin datos: no")
+  -- Las claves del medidor ya no están, en ningún idioma; las de la cuenta, en todos
+  for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
+    for _, old in ipairs({ "Nuevo", "Probado", "Popular", "Orientativo", "raro · orientativo", "Sus cifras son orientativas.",
+      "Popular: %d muestras de este sitio.", "Media de %d muestras: el oro por hora y los raros son estables.",
+      "Ya hay %d muestras y las cifras empiezan a cuadrar.", "Falta 1 muestra para Popular", "Faltan %d min para Popular",
+      "Solo hay 1 muestra: es una primera idea de lo que da este sitio. Las cifras cambiarán cuando se suban más." }) do
+      expect(not ES.Locales[lang][old], "sigue «%s» en %s", old, lang)
+    end
+    for _, key in ipairs({ "1 farmeo", "%d farmeos", "Sus cifras pueden cambiar mucho." }) do
+      expect(ES.Locales[lang][key], "falta «%s» en %s", key, lang)
     end
   end
-  for i, c in ipairs(cases) do
-    local text = Card(TANARIS + i .. ":skinning").source:GetText()
-    local popular = c[1] >= 3 and c[2] >= 2
-    local on = popular and FarmUI.METER_ON_POPULAR or FarmUI.METER_ON_ROUGH
-    expect_eq(count(text, on), c[3], "segmentos llenos con " .. c[1] .. " sesiones y " .. c[2] .. " h: " .. text)
-    expect_eq(count(text, FarmUI.METER_OFF), 3 - c[3], "segmentos vacíos con " .. c[1] .. " sesiones: " .. text)
-    expect(text:find(popular and "Popular" or "Orientativo", 1, true), "etiqueta con %d sesiones: %s", c[1], text)
-    expect(not text:find("Fiable", 1, true), "sin «Fiable»: %s", text)
+  local en = ES.Locales.en
+  expect_eq(en["1 farmeo"] .. " / " .. string.format(en["%d farmeos"], 10), "1 farm run / 10 farm runs", "en inglés")
+  for _, gone in ipairs({ "Meter", "MeterBar", "LevelName", "PopularityText", "PopularityHelp", "CARD_METER_W" }) do
+    expect(FarmUI[gone] == nil, "sigue FarmUI.%s", gone)
   end
-  -- El tooltip dice lo que falta
-  local short = Card(TANARIS + 4 .. ":skinning")
-  ResetTooltip()
-  short:GetScript("OnEnter")(short)
-  local tip = table.concat(TOOLTIP, "\n")
-  expect(tip:find("Faltan 30 min para Popular", 1, true), "el tooltip dice lo que falta:\n%s", tip)
+end)
+
+test("«N farmeos» en la tarjeta, el tooltip y el detalle; sin barras ni Nuevo/Probado/Popular ni hueco (farm-count-not-meter)", function()
+  Community(5)
+  local farms = CraftersJournalCommunity.farms
+  -- sesiones, horas, lo que dice
+  local cases = { { 0, 0, "0 farmeos" }, { 1, 0.5, "1 farmeo" }, { 2, 3, "2 farmeos" }, { 3, 1.5, "3 farmeos" }, { 10, 20, "10 farmeos" } }
+  for i, c in ipairs(cases) do farms[i].sessions, farms[i].hours = c[1], c[2] end
+  OpenPage("farm")
+  expect_eq(FarmUI.FarmCount({ sessions = 1 }), "1 farmeo", "singular")
+  expect_eq(FarmUI.FarmCount({ sessions = 10 }), "10 farmeos", "plural")
+  local seen = {}
+  for i, c in ipairs(cases) do
+    local card = Card(TANARIS + i .. ":skinning")
+    expect_eq(card.farms:GetText(), c[3], "la tarjeta con " .. c[1] .. " sesiones")
+    expect(card.bars == nil, "sigue card.bars")
+    ResetTooltip()
+    card:GetScript("OnEnter")(card)
+    local tip = table.concat(TOOLTIP, "\n")
+    expect(tip:find(c[3], 1, true), "«%s» en el tooltip:\n%s", c[3], tip)
+    seen[#seen + 1] = card.farms:GetText() .. "\n" .. tip
+  end
+  -- La cuenta va en la línea de los raros (a su derecha) y la bandeja es toda de los objetos
+  local card = Card(TANARIS + 5 .. ":skinning")
+  local right
+  for _, p in ipairs(rawget(card.rare, "_points")) do if p[1] == "RIGHT" then right = p end end
+  expect(right and right[2] == card.farms, "los raros no dejan sitio a la cuenta")
+  local n, size = FarmUI.CARD_ITEMS, FarmUI.CARD_ITEM_SIZE
+  local gap = FarmUI.CARD_W - FarmUI.CARD_PAD - (FarmUI.CardItemX(n + 1) + size)
+  expect(gap >= 0 and gap < 1, "hueco vacío a la derecha de la bandeja: %.1f px", gap)
   -- El detalle, en las etiquetas de arriba
-  expect_eq(FarmUI.Detail(TANARIS + 4 .. ":skinning").popular, false, "orientativo en el modelo")
-  expect_eq(FarmUI.Detail(TANARIS + 5 .. ":skinning").popular, true, "popular en el modelo")
-  local pop = Card(TANARIS + 5 .. ":skinning")
-  pop:GetScript("OnClick")(pop)
-  local page = ES:GetMainFrame().pages.farm
-  local tags = page.detail.tags:GetText()
-  expect(tags:find("Popular", 1, true) and tags:find(FarmUI.METER_ON_POPULAR, 1, true), "etiqueta del detalle: %s", tags)
-  local all = AllText() .. "\n" .. tip
-  for _, no in ipairs({ "Fiable", "Sesiones" }) do
+  card:GetScript("OnClick")(card)
+  local tags = ES:GetMainFrame().pages.farm.detail.tags:GetText()
+  expect(tags:find("10 farmeos", 1, true), "etiqueta del detalle: %s", tags)
+  local all = table.concat(seen, "\n") .. "\n" .. AllText() .. "\n" .. tags
+  for _, no in ipairs({ "WHITE8X8:5:4", "WHITE8X8:9:4", "WHITE8X8:13:4", "Nuevo", "Probado", "Popular", "Fiable", "Orientativo", "muestras y las cifras" }) do
     expect(not all:find(no, 1, true), "sigue «%s»:\n%s", no, all)
+  end
+end)
+
+test("el tramo de nivel empieza en el tuyo y filtra por rango, como /farms?lvl= de la web (farm-level-range)", function()
+  local FarmData = ES.FarmData
+  -- Tramos: el de un nivel, y si el rango del spot lo toca; sin niveles, vale
+  expect_eq(FarmData.BracketOf(1), 1, "1")
+  expect_eq(FarmData.BracketOf(30), 3, "30")
+  expect_eq(FarmData.BracketOf(31), 4, "31")
+  expect_eq(FarmData.BracketOf(60), 6, "60")
+  expect_eq(FarmData.BracketOf(nil), 6, "sin nivel: el máximo")
+  expect(FarmData.InRange({ minLevel = 44, maxLevel = 60 }, 51, 60), "44-60 toca 51-60")
+  expect(FarmData.InRange({ minLevel = 25, maxLevel = 32 }, 21, 30), "25-32 toca 21-30")
+  expect(not FarmData.InRange({ minLevel = 44, maxLevel = 50 }, 51, 60), "44-50 no toca 51-60")
+  expect(not FarmData.InRange({ minLevel = 10, maxLevel = 18 }, 21, 30), "10-18 no toca 21-30")
+  expect(FarmData.InRange({}, 1, 10), "sin niveles")
+  local realLevel = UnitLevel
+  UnitLevel = function() return 27 end
+  Community(4)
+  local farms = CraftersJournalCommunity.farms
+  farms[1].minLevel, farms[1].maxLevel = 22, 28
+  farms[2].minLevel, farms[2].maxLevel = 44, 60
+  farms[3].minLevel, farms[3].maxLevel = nil, nil
+  farms[4].minLevel, farms[4].maxLevel = 12, 21
+  FarmUI.view.bracket = nil
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  local sel = page.dash.level
+  expect(sel:IsShown(), "el selector en Spots de farmeo")
+  expect_eq(sel.text:GetText(), "Niveles 21-30", "empieza en tu tramo, sin escribir nada")
+  expect(Card(TANARIS + 1 .. ":skinning"), "22-28")
+  expect(not Card(TANARIS + 2 .. ":skinning"), "fuera 44-60")
+  expect(Card(TANARIS + 3 .. ":skinning"), "el que no tiene niveles")
+  expect(Card(TANARIS + 4 .. ":skinning"), "12-21 toca 21-30")
+  -- El menú: todos y los 6 tramos
+  sel:GetScript("OnClick")(sel)
+  expect(page.dash.levelMenu:IsShown(), "abre el menú")
+  local opts = page.dash.levelMenu.options
+  expect_eq(#opts, 7, "todos + 6 tramos")
+  expect_eq(opts[1].text:GetText(), "Todos los niveles", "el primero")
+  expect_eq(opts[7].text:GetText(), "Niveles 51-60", "el último")
+  opts[7]:GetScript("OnClick")(opts[7])
+  expect(not page.dash.levelMenu:IsShown(), "se cierra al elegir")
+  expect_eq(sel.text:GetText(), "Niveles 51-60", "51-60")
+  expect(Card(TANARIS + 2 .. ":skinning") and not Card(TANARIS + 1 .. ":skinning"), "solo el de 44-60 y el sin niveles")
+  opts[1]:GetScript("OnClick")(opts[1])
+  expect(Card(TANARIS + 1 .. ":skinning") and Card(TANARIS + 2 .. ":skinning") and Card(TANARIS + 4 .. ":skinning"), "todos")
+  -- Ninguno en el tramo: lo dice
+  opts[2]:GetScript("OnClick")(opts[2])
+  farms[3].minLevel, farms[3].maxLevel = 50, 60
+  ES:RenderFarm()
+  expect(page.dash.empty:IsShown(), "sin spots: el aviso")
+  expect(page.dash.empty.text:GetText():find("niveles 1-10", 1, true), "aviso: %s", page.dash.empty.text:GetText())
+  -- En Mis farmeos no está
+  FarmUI.view.mode = "mine"
+  ES:RenderFarm()
+  expect(not sel:IsShown(), "sin selector en Mis farmeos")
+  FarmUI.view.mode, FarmUI.view.bracket = "spots", nil
+  UnitLevel = realLevel
+  -- Todos los idiomas; las claves de la casilla, fuera
+  for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
+    for _, key in ipairs({ "Todos los niveles", "Nivel del spot", "El de quienes lo farmean. Empieza en el tuyo.",
+      "Ningún spot de niveles %d-%d con estos filtros." }) do
+      expect(ES.Locales[lang][key], "falta «%s» en %s", key, lang)
+    end
+    for _, old in ipairs({ "Tu nivel", "Solo mi nivel (%d)" }) do expect(not ES.Locales[lang][old], "sigue «%s» en %s", old, lang) end
   end
 end)
 
@@ -1870,14 +2489,14 @@ test("filtro por actividad; siempre por oro por hora (aunque haya más gente)", 
   expect(page.dash.empty:IsShown() and AllText():find("Ningún spot de esta actividad", 1, true), "aviso de vacío")
 end)
 
-test("sin spots: el aviso de dónde salen; sin farmeos tuyos, abrir el Panel y grabar", function()
+test("sin spots: el aviso de dónde salen; sin farmeos tuyos, grabar en el panel", function()
   OpenPage("farm")
   local page = ES:GetMainFrame().pages.farm
   expect(page.dash.empty:IsShown(), "sin el aviso")
   expect(page.dash.empty.text:GetText():find("Aún no hay spots de farmeo publicados. Los tuyos están en Mis farmeos.", 1, true), "texto del aviso: %s", page.dash.empty.text:GetText())
   page.dash.mine:GetScript("OnClick")(page.dash.mine)
   expect(page.dash.empty:IsShown(), "sin el aviso en Mis farmeos")
-  expect(page.dash.empty.text:GetText():find("Abre el Panel y graba una sesión", 1, true), "texto del aviso: %s", page.dash.empty.text:GetText())
+  expect(page.dash.empty.text:GetText():find("Graba una sesión en el panel", 1, true), "texto del aviso: %s", page.dash.empty.text:GetText())
   expect(not page.dash.empty.text:GetText():find("Empezar", 1, true), "pide pulsar Empezar en la pestaña")
 end)
 
@@ -1975,6 +2594,7 @@ end)
 -- FarmSpawns.lua), las cifras, lo que cae con su % por despojo y tus sesiones
 ---------------------------------------------------------------------------
 local VEIN, BASILISK = 1731, 5419
+local TRUNK = 21228 -- Mithril Bound Trunk (de los bancos de restos)
 
 -- Dónde salen, simulado: una veta de cobre en Tanaris (2 sitios) y un basilisco que suelta
 -- lino (1 sitio). Y una veta en Un'Goro que no es de este spot
@@ -1987,6 +2607,13 @@ local function Spawns()
       npc = { [BASILISK] = { "Glasshide Basilisk", 44, 46, { 0.4, 0.6 } } },
     },
     [UNGORO] = { obj = { [9999] = { "Otra veta", 0, 0, { 0.1, 0.1 } } } },
+  }
+  -- Bancos de pesca (map-every-farm): en Tanaris, restos flotantes (dan el baúl, 2 sitios) y
+  -- un banco de peces que no da nada del spot (1 sitio). En Un'Goro, ninguno
+  ES.Data.FishingPools = {
+    names = { [180751] = "Floating Wreckage", [180184] = "School of Fish" },
+    loot = { [180751] = { TRUNK } },
+    zones = { [TANARIS] = { [180751] = { 0.3, 0.4, 0.35, 0.45 }, [180184] = { 0.7, 0.2 } } },
   }
 end
 
@@ -2031,7 +2658,8 @@ test("detalle: tus despojos dan el % por despojo; lo que no se sabe, nil", funct
   expect_near(m.figures.moneyPerHour, 180, 0.001, "dinero suelto por hora")
   expect_eq(m.figures.ownSessions, 2, "tus sesiones")
   expect_eq(m.figures.ownTime, 7200, "tu tiempo")
-  expect_eq(m.figures.perHour, nil, "sin comunidad")
+  -- (lo tuyo solo: tu media, en la casilla como la de un spot; farm-mine-like-spots)
+  expect_eq(m.figures.perHour, m.figures.ownPerHour, "sin comunidad, tu media")
   -- Minería: las vetas de la zona que dan algo de lo que cae (no la de Un'Goro ni el basilisco)
   expect_eq(m.spawnKind, "obj", "vetas")
   expect_eq(#m.mobs, 1, "una veta")
@@ -2101,7 +2729,8 @@ test("detalle: se abre desde las dos vistas; Volver, Esc y la pestaña vuelven a
   expect_eq(FarmUI.view.detail, key, "abierto")
   expect(page.detail:IsShown() and not page.dash:IsShown(), "el detalle en lugar de las tarjetas")
   expect(page.detail.title:GetText():find("Feralas", 1, true), "título: %s", page.detail.title:GetText())
-  expect(page.detail.tags:GetText():find("de la semana", 1, true) and not page.detail.tags:GetText():find("comunidad", 1, true),
+  expect(page.detail.badges.week:IsShown() and page.detail.badges.week.text:GetText():find("de la semana", 1, true)
+    and not page.detail.tags:GetText():find("comunidad", 1, true),
     "etiquetas (sin «comunidad», hide-farm-community-stats): %s", page.detail.tags:GetText())
   page.detail.back:GetScript("OnClick")(page.detail.back)
   expect_eq(FarmUI.view.detail, nil, "Volver")
@@ -2192,7 +2821,8 @@ test("detalle: un pin por sitio en el mapa grande, con su tooltip y coordenadas,
   local overlays = 0
   for _, t in ipairs(d.tiles) do if t:IsShown() and t.overlay then overlays = overlays + 1 end end
   expect_eq(overlays, 2, "las dos piezas de la capa de exploración en el detalle")
-  expect_eq(d.mapNote:GetText(), "", "sin nota")
+  -- (farm-run-kill-map: su farmeo es de antes de guardar dónde matas, y lo dice)
+  expect(d.mapNote:GetText():find("de antes de guardar dónde matas", 1, true), "nota: %s", d.mapNote:GetText())
   -- La lista de bichos y la tabla de lo que cae
   expect(d.mobRows[1]:IsShown(), "la fila del basilisco")
   expect_eq(d.mobRows[1].cols[1]:GetText(), "Glasshide Basilisk", "su nombre")
@@ -2243,7 +2873,7 @@ test("detalle: anillos solo de los bichos que despojaste; los que no tienen siti
   expect_eq(d.pinsShown, 1, "solo el pin del basilisco (ni el Sand Skitterer ni el Dune Smasher)")
   for i = 1, d.pinsShown do expect_eq(d.pins[i].mob.id, BASILISK, "pin " .. i) end
   expect_eq(m.mobs[3].minLevel, 52, "el de otra zona, con sus niveles")
-  expect_eq(d.mapNote:GetText(), "", "con pines, sin nota")
+  expect(d.mapNote:GetText():find("de antes de guardar dónde matas", 1, true), "con pines, la nota de farmeo antiguo: %s", d.mapNote:GetText())
   expect(d.mobRows[3]:IsShown() and d.mobRows[3].cols[1]:GetText() == "Devilsaur", "el de sin sitios, en la lista")
   ResetTooltip()
   d.mobRows[3]:GetScript("OnEnter")(d.mobRows[3])
@@ -2304,7 +2934,7 @@ test("detalle: spot de bichos de la comunidad, con sus mobs (A3): anillos y desp
   expect_eq(m.mobs[1].perHour, nil, "sin los de la comunidad")
 end)
 
-test("detalle: tu recorrido en la zona, una línea por sesión y la más nueva más clara", function()
+test("detalle: tu recorrido en la zona, el de la sesión del farmeo elegido (farm-run-kill-map)", function()
   Prices()
   Spawns()
   SetMapInfo(TANARIS, "Tanaris", 3, 1414)
@@ -2320,48 +2950,141 @@ test("detalle: tu recorrido en la zona, una línea por sesión y la más nueva m
   FarmUI.OpenDetail(TANARIS .. ":mining")
   OpenPage("farm")
   local d = ES:GetMainFrame().pages.farm.detail
-  expect_eq(#d.model.paths, 2, "las dos sesiones de Tanaris")
-  expect_eq(d.linesShown, 3, "tres trozos de línea")
-  -- La más nueva (fake2) primero y más clara
-  local first, last = d.lines[1], d.lines[3]
-  expect(first:IsShown() and last:IsShown(), "se ven")
-  expect(first.alpha > last.alpha, "la más nueva más clara: %s y %s", tostring(first.alpha), tostring(last.alpha))
-  expect_near(first.x1, 0.5 * 470, 0.01, "empieza donde la sesión 2")
-  expect_near(last.x2, 0.3 * 470, 0.01, "acaba donde la sesión 1")
+  -- (farm-run-kill-map: el recorrido es el del farmeo del visor; el 1 es la más nueva, fake2)
+  FarmUI.RunIndex(1)
+  expect_eq(#d.model.paths, 1, "solo la sesión del farmeo elegido")
+  expect_eq(d.linesShown, 1, "un trozo de línea")
+  expect(d.lines[1]:IsShown(), "se ve")
+  expect_near(d.lines[1].x1, 0.5 * 470, 0.01, "empieza donde la sesión 2")
+  FarmUI.RunIndex(2)
+  expect_eq(d.linesShown, 2, "la sesión 1: dos trozos")
+  expect_near(d.lines[2].x2, 0.3 * 470, 0.01, "acaba donde la sesión 1")
+  expect(not d.lines[3] or not d.lines[3]:IsShown(), "la de la sesión 2, escondida")
+  -- Sin visor (spot sin farmeos tuyos de 1 min): todas las sesiones, la más nueva más clara
+  local model = { mapID = TANARIS, paths = { { points = { 0, 0 } } } }
+  expect_eq(FarmUI.ApplyRunKills(model), false, "sin visor no cambia nada")
+  expect_eq(#model.paths, 1, "los recorridos, igual")
   -- Un spot sin recorridos: las líneas se esconden
   FarmUI.OpenDetail(UNGORO .. ":mining")
   expect_eq(d.linesShown, 1, "Un'Goro: la de la sesión 3")
-  expect(not d.lines[2]:IsShown() and not d.lines[3]:IsShown(), "las de Tanaris, escondidas")
+  expect(not d.lines[2]:IsShown(), "las de Tanaris, escondidas")
   -- (de la comunidad, sin sesiones tuyas: ninguna)
   ES.db.farmPaths = nil
   FarmUI.OpenDetail(TANARIS .. ":mining")
   expect_eq(d.linesShown, 0, "sin recorridos guardados")
 end)
 
-test("detalle: pesca sin sitios y spots sin datos, con su nota; % que no se sabe, «—»", function()
+test("detalle: cofres sin sitios, pesca sin bancos y spots sin datos, con su nota; % que no se sabe, «—»", function()
   Prices()
   Spawns()
-  Farm.DB().sessions[1] = Looted(1, TANARIS, "fishing", { [SMALLFISH] = 6 }, 6)
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "chests", { [SMALLFISH] = 6 }, 6)
   Farm.DB().sessions[2] = Looted(2, UNGORO, "mobs", { [LINEN] = 3 }, 0)
-  FarmUI.OpenDetail(TANARIS .. ":fishing")
+  FarmUI.OpenDetail(TANARIS .. ":chests")
   OpenPage("farm")
   local d = ES:GetMainFrame().pages.farm.detail
   expect_eq(d.pinsShown, 0, "sin pines")
-  expect(d.mapNote:GetText():find("La pesca y los cofres no tienen sitios fijos", 1, true), "nota: %s", d.mapNote:GetText())
+  expect(d.mapNote:GetText():find("Los cofres no tienen sitios fijos", 1, true), "nota: %s", d.mapNote:GetText())
+  -- (pesca en una zona sin bancos en los datos: lo dice; map-every-farm)
+  Farm.DB().sessions[3] = Looted(3, UNGORO, "fishing", { [SMALLFISH] = 6 }, 6)
+  FarmUI.OpenDetail(UNGORO .. ":fishing")
+  expect_eq(d.pinsShown, 0, "sin pines en la pesca de Un'Goro")
+  expect(d.mapNote:GetText():find("Sin datos de bancos de pesca en esta zona.", 1, true), "nota: %s", d.mapNote:GetText())
   -- (una sesión de antes, sin las criaturas apuntadas: que grabe otra)
   FarmUI.OpenDetail(UNGORO .. ":mobs")
   expect_eq(d.pinsShown, 0, "sin pines en Un'Goro")
   expect(d.mapNote:GetText():find("Graba una sesión nueva para ver aquí los bichos que matas.", 1, true), "nota: %s", d.mapNote:GetText())
   expect(d.mobNote:IsShown() and d.mobNote:GetText():find("Graba una sesión nueva", 1, true), "la nota en la lista")
   -- (minería sin vetas que den lo que cae: sin datos)
-  Farm.DB().sessions[3] = Looted(3, UNGORO, "mining", { [LINEN] = 3 }, 3)
+  Farm.DB().sessions[4] = Looted(4, UNGORO, "mining", { [LINEN] = 3 }, 3)
   FarmUI.OpenDetail(UNGORO .. ":mining")
   expect(d.mapNote:GetText():find("Sin datos de dónde sale lo que cae aquí.", 1, true), "nota: %s", d.mapNote:GetText())
   FarmUI.OpenDetail(UNGORO .. ":mobs")
   expect(d.lootRows[1].cols[3]:GetText():find("—", 1, true), "%% que no se sabe: %s", d.lootRows[1].cols[3]:GetText())
   local loots
   for i, l in ipairs(d.figLabels) do if l:IsShown() and l:GetText() == "Despojos por hora" then loots = d.figValues[i]:GetText() end end
-  expect(loots and loots:find("—", 1, true), "despojos por hora sin despojos apuntados: %s", tostring(loots))
+  -- (elevate-farm-ui: sin dato no hay fila; antes, «Despojos por hora —»)
+  expect_eq(loots, nil, "despojos por hora sin despojos apuntados: sin fila")
+end)
+
+-- map-every-farm: ningún spot con el mapa vacío
+test("pesca: los bancos de la zona, los que dan lo que cae primero; en aguas abiertas, todos y la nota", function()
+  Spawns()
+  expect_eq(ES.FarmData.SpawnKind("fishing"), "pool", "la pesca mira bancos")
+  local pools = ES.FarmData.SpotMobs(TANARIS, "fishing", { TRUNK, SMALLFISH })
+  expect_eq(#pools, 2, "los dos bancos de Tanaris")
+  expect_eq(pools[1].name, "Floating Wreckage", "el que da el baúl, primero")
+  expect_eq(pools[1].items[1], TRUNK, "lo que da")
+  expect_eq(#pools[1].points, 4, "sus dos sitios")
+  expect_eq(#pools[2].items, 0, "el otro no da nada del spot")
+  expect_eq(#ES.FarmData.SpotMobs(UNGORO, "fishing", { TRUNK }), 0, "Un'Goro, sin bancos")
+  ES.Data.FishingPools = nil
+  expect_eq(#ES.FarmData.SpotMobs(TANARIS, "fishing", { TRUNK }), 0, "sin el archivo, nada")
+  -- El detalle: pines de los bancos, título y, en aguas abiertas, la nota en la «i»
+  MapArt()
+  Prices()
+  Spawns()
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "fishing", { [TRUNK] = 6 }, 6)
+  Farm.DB().sessions[2] = Looted(2, TANARIS, "fishing", { [SMALLFISH] = 6 }, 6)
+  FarmUI.OpenDetail(TANARIS .. ":fishing")
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect_eq(d.pinsShown, 3, "un pin por sitio de cada banco")
+  expect(d.mobTitle:GetText():find("Bancos de pesca (2)", 1, true), "título: %s", d.mobTitle:GetText())
+  expect_eq(d.mobRows[1].cols[1]:GetText(), "Floating Wreckage", "el banco del baúl, primero")
+  expect(not d.mapInfo:IsShown(), "con un banco que da lo que cae, sin nota")
+  FarmUI.CloseDetail()
+end)
+
+test("pesca en aguas abiertas: se ven los bancos de la zona y lo dice", function()
+  MapArt()
+  Prices()
+  Spawns()
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "fishing", { [SMALLFISH] = 6 }, 6)
+  FarmUI.OpenDetail(TANARIS .. ":fishing")
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect_eq(d.pinsShown, 3, "los bancos de la zona")
+  expect(d.mapInfo:IsShown(), "la «i» con la nota")
+  expect(d.model.listNote:find("agua de pesca aproximada", 1, true), "nota: %s", tostring(d.model.listNote))
+  -- (con el agua de pesca aproximada de la zona: la primera fila, con sus sitios)
+  ES.Data.FishingPools.water = { [TANARIS] = { 0.9, 0.5, 0.9, 0.6 } }
+  FarmUI.OpenDetail(TANARIS .. ":fishing")
+  expect_eq(d.pinsShown, 5, "el agua y los bancos")
+  expect_eq(d.mobRows[1].cols[1]:GetText(), "Agua de pesca (aproximada)", "el agua, primero")
+  -- (si un banco da lo que cae, sin agua aproximada)
+  expect_eq(#ES.FarmData.SpotMobs(TANARIS, "fishing", { TRUNK }), 2, "solo los bancos")
+  FarmUI.CloseDetail()
+end)
+
+test("nodos del mismo nombre en una sola fila, con todos sus sitios (Blindweed de Classic y de Forever)", function()
+  ES.Data.FarmDrops = { [8839] = { obj = { 142143, 657400 } } }
+  ES.Data.FarmSpawns = { [1435] = { obj = {
+    [142143] = { "Blindweed", 0, 0, { 0.1, 0.2, 0.3, 0.4 } },
+    [657400] = { "Blindweed", 0, 0, { 0.5, 0.6 } },
+  } } }
+  local nodes = ES.FarmData.SpotMobs(1435, "herbalism", { 8839 })
+  expect_eq(#nodes, 1, "una fila")
+  expect_eq(#nodes[1].points, 6, "los tres sitios")
+  expect_eq(#nodes[1].items, 1, "el objeto, una vez")
+end)
+
+test("las tarjetas llevan puntos de dónde se farmea (bichos, vetas y pesca), como mucho CARD_DOTS", function()
+  MapArt()
+  Prices()
+  Spawns()
+  local farm = Farm.DB()
+  farm.sessions[1] = Looted(1, TANARIS, "fishing", { [TRUNK] = 6 }, 6)
+  farm.sessions[2] = Looted(2, TANARIS, "mining", { [COPPER_ORE] = 5 }, 5)
+  FarmUI.view.mode = "mine"
+  OpenPage("farm")
+  expect_eq(Card(TANARIS .. ":fishing").dotsShown, 3, "los sitios de los bancos")
+  expect_eq(Card(TANARIS .. ":mining").dotsShown, 2, "los de la veta")
+  expect(Card(TANARIS .. ":fishing").dots[1]:IsShown(), "se ven")
+  -- (muchos sitios: repartidos, no más de CARD_DOTS)
+  local many = {}
+  for i = 1, 300 do many[#many + 1], many[#many + 2] = (i % 100) / 100, 0.5 end
+  ES.Data.FishingPools.zones[TANARIS][180751] = many
+  expect_eq(#FarmUI.CardDots(FarmUI.OwnSpot(TANARIS .. ":fishing")) / 2, FarmUI.CARD_DOTS, "repartidos")
 end)
 
 test("detalle en inglés", function()
@@ -2376,8 +3099,8 @@ test("detalle en inglés", function()
   FarmUI.OpenDetail(TANARIS .. ":mining")
   OpenPage("farm")
   local text = DetailText()
-  for _, want in ipairs({ "Back", "Gold per hour", "Your gold per hour", "Loot per hour", "Levels", "Loots per hour",
-      "What drops", "Per loot", "Share of value", "Veins and herbs (1)", "Sessions in Tanaris" }) do
+  for _, want in ipairs({ "Back", "Average of 61 runs", "Your gold per hour", "Levels", "Loots per hour",
+      "What drops", "Item", "Value/h", "Veins and herbs (1)", "Sessions in Tanaris" }) do
     expect(text:find(want, 1, true), "falta en inglés: %s", want)
   end
   for _, es in ipairs({ "Volver", "Oro por hora", "Lo que cae", "Por despojo", "Vetas y hierbas" }) do
@@ -2389,8 +3112,8 @@ test("detalle en inglés", function()
 end)
 
 ---------------------------------------------------------------------------
--- Farmeo apagado (lo de los jugadores mientras está en desarrollo) y el interruptor
--- del desarrollador (/cj farmeo on | off, DevTools.lua)
+-- Farmeo en lo publicado (encendido desde la 0.79.0) y el interruptor del desarrollador
+-- (/cj farmeo on | off, DevTools.lua), para probar el addon con Farmeo apagado
 ---------------------------------------------------------------------------
 local function HasKey(list, key)
   for _, k in ipairs(list) do if k == key then return true end end
@@ -2407,53 +3130,43 @@ test("copia de desarrollo (con DevTools.lua) sin nada guardado: Farmeo encendido
   expect(Farm.Start(), "no graba")
 end, { boot = false })
 
-test("lo publicado (sin DevTools.lua), aunque haya devFarm = true: ni pestaña, ni página, ni fila en Pestañas, ni opción", function()
+-- (release-0-79-0) Lo publicado lleva Farmeo para todos: aunque haya un devFarm = false
+-- guardado (de la copia del desarrollador), está encendido y no hay interruptor
+test("lo publicado (sin DevTools.lua), aunque haya devFarm = false: pestaña, página, fila en Pestañas y opción", function()
   Package()
   local db = Fixtures.State("full")
-  db.devFarm = true
+  db.devFarm = false
   Boot(db)
-  expect(not ES.FarmEnabled(), "Farmeo sale encendido en lo publicado")
-  expect_eq(ES.Tabs.Info("farm"), nil, "Farmeo en ES.Tabs")
-  expect(not HasKey(ES.Tabs.Order(), "farm"), "Farmeo en el orden")
-  -- (un orden guardado con Farmeo, de cuando estaba encendido, no la trae)
-  ES.db.tabOrder = { "farm", "calc" }
-  expect(not HasKey(ES.Tabs.Visible(), "farm"), "Farmeo visible por un orden guardado")
-  ES.db.tabOrder = nil
+  expect(ES.FarmEnabled(), "Farmeo sale apagado en lo publicado")
+  expect(ES.Tabs.Info("farm"), "Farmeo no está en ES.Tabs")
+  expect(HasKey(ES.Tabs.Order(), "farm"), "Farmeo no está en el orden")
   local main = OpenMain()
-  expect_eq(main.pages.farm, nil, "la página de Farmeo se crea")
-  for _, tab in ipairs(main.tabs) do expect(tab.key ~= "farm", "la pestaña de Farmeo se crea") end
-  expect_eq(ES.farmPage, nil, "ES.farmPage")
-  ES:SelectPage("farm")
-  expect_eq(ES.db.lastPage, ES.Tabs.StartKey(), "abrir «farm» lleva a la de inicio")
+  expect(main.pages.farm, "sin página de Farmeo")
+  local tabbed = false
+  for _, tab in ipairs(main.tabs) do tabbed = tabbed or tab.key == "farm" end
+  expect(tabbed, "sin pestaña de Farmeo")
   ES:OpenOptions("tabs")
   RunTimers()
-  for _, row in ipairs(ES:OptionsWindow().pages.tabs.rows) do
-    expect(not (row:IsShown() and row.key == "farm"), "fila de Farmeo en Pestañas")
-  end
-  for _, cb in ipairs(ES:OptionsWindow().checks) do
-    expect(cb.option.key ~= "noFarmZoneNotice", "la opción del aviso de zona sale en las opciones")
-  end
-  expect(not AllText():find("Farmeo", 1, true), "algún texto dice Farmeo")
+  local row = false
+  for _, r in ipairs(ES:OptionsWindow().pages.tabs.rows) do row = row or (r:IsShown() and r.key == "farm") end
+  expect(row, "sin fila de Farmeo en Pestañas")
+  local option = false
+  for _, cb in ipairs(ES:OptionsWindow().checks) do option = option or cb.option.key == "noFarmZoneNotice" end
+  expect(not option, "sigue la opción del aviso de zona (quitada: simplify-addon-options)")
 end, { boot = false })
 
-test("lo publicado: sin aviso de zona, sin panel y sin grabar nada", function()
-  Community(1)
-  SetMapInfo(TANARIS + 1, "Tanaris", 3, 1414)
-  SetPlayerMap(TANARIS + 1)
+test("lo publicado: /cj farm abre el panel y la sesión graba; /cj farmeo off no existe", function()
   Package()
   Boot("scan")
-  FireEvent("ZONE_CHANGED_NEW_AREA")
-  no_error(FarmUI.CheckZone)
-  expect(not Chat():find("Zona de farmeo", 1, true), "aviso de zona: %s", Chat())
-  expect_eq(Farm.Start(), nil, "empieza una sesión")
-  Loot({ { LINEN, 2 } }, { money = 50 })
-  expect_eq(ES.db.farm, nil, "crea CraftersJournalDB.farm")
-  expect(not Farm.Listening(), "escucha el botín")
   SlashCmdList.CRAFTERSJOURNAL("farm")
-  expect(not FarmUI.PanelShown(), "/cj farm abre el panel")
-  FarmUI.ShowPanel()
-  expect(FarmUI.Panel() == nil, "el panel se crea")
-  expect_eq(ES.db.farmPanel, nil, "guarda el sitio del panel")
+  expect(FarmUI.PanelShown(), "/cj farm no abre el panel")
+  FarmUI.HidePanel()
+  expect(Farm.Start(), "no empieza una sesión")
+  expect(Farm.Listening(), "no escucha el botín")
+  SlashCmdList.CRAFTERSJOURNAL("farmeo off")
+  expect_eq(ES.db.devFarm, nil, "/cj farmeo off guarda algo en lo publicado")
+  Reload()
+  expect(ES.FarmEnabled(), "se apaga en lo publicado")
 end, { boot = false })
 
 test("apagado con /cj farmeo off y datos de cuando estaba encendido: ni se escucha ni se toca nada", function()
@@ -2571,7 +3284,8 @@ test("detalle: Nivel 60 (no «Niveles 60-60»), despojos por hora 0 = «—», r
   for i, l in ipairs(d.figLabels) do
     if l:IsShown() and l:GetText() == "Despojos por hora" then lootsValue = d.figValues[i]:GetText() end
   end
-  expect(lootsValue and lootsValue:find("—", 1, true), "despojos por hora 0 debería ser —: %s", tostring(lootsValue))
+  -- (elevate-farm-ui: con 0 despojos por hora no hay fila)
+  expect_eq(lootsValue, nil, "despojos por hora 0: sin fila")
   FarmUI.CloseDetail()
 end)
 
@@ -2597,13 +3311,14 @@ test("tarjeta como la web: zona y actividad en el mapa, niveles, «de la semana�
   expect(not zone:find(FarmUI.ActivityName(spot.activity), 1, true), "el título lleva la actividad: %s", zone)
   expect(not zone:find("·", 1, true), "el título lleva separador: %s", zone)
   expect_eq(card.act:GetText(), FarmUI.ActivityName(spot.activity), "la actividad, debajo de la zona")
-  expect_eq(card.source:GetText():find("Nivel 60", 1, true), 1, "los niveles en la tarjeta")
+  expect(not card.levelTag:IsShown() and card.source:GetText() == "", "nivel 60: ni etiqueta ni línea de niveles (farm-card-badges)")
+  expect(card.farms:GetText():find("farmeo", 1, true), "cuántos farmeos, en la tarjeta: %s", card.farms:GetText())
   expect(spot.weekly and card.weekTag:GetText():find("de la semana", 1, true), "la tarjeta de un farmeo de la semana lleva «de la semana»")
   expect(card.weekBg:IsShown(), "el fondo de «de la semana»")
   local n, size = FarmUI.CARD_ITEMS, FarmUI.CARD_ITEM_SIZE
   expect(FarmUI.CardItemX(1) >= 6, "el primer objeto pegado al borde")
   -- (el hueco n + 1 es el del «+N»)
-  expect(FarmUI.CardItemX(n + 1) + size <= FarmUI.CARD_W - 6, "el «+N» se sale o toca el borde: %.1f", FarmUI.CardItemX(n + 1) + size)
+  expect(FarmUI.CardItemX(n + 1) + size <= FarmUI.CARD_W - FarmUI.CARD_PAD + 0.01, "el «+N» se sale: %.1f", FarmUI.CardItemX(n + 1) + size)
   expect(FarmUI.CardItemX(2) - FarmUI.CardItemX(1) - size >= 2, "objetos pegados entre sí")
   expect(FarmUI.CARD_W * 3 + 14 * 2 <= 762, "no caben 3 tarjetas por fila")
 end)
@@ -2629,6 +3344,102 @@ test("tarjeta: la cantidad por hora sobre cada icono y «+N» con más de 6 obje
   expect_eq(Card(FarmUI.Spots()[1].key).more:GetText(), "", "sin «+N» con dos objetos")
 end)
 
+test("tarjeta: una sola insignia (Estás aquí > de la semana > Se busca) y «+N» en su hueco (elevate-farm-ui)", function()
+  Prices()
+  expect_eq(FarmUI.CardBadge({ here = true, weekly = true }), "here", "estás aquí gana")
+  expect_eq(FarmUI.CardBadge({ weekly = true }), "week", "luego la semana")
+  expect_eq(FarmUI.CardBadge({}), nil, "ninguna")
+  local key = ShortFarm({ weekly = true, items = { { LIGHT_LEATHER, 41.2 }, { 8169, 3.14 }, { 2, 2 }, { 3, 12 }, { 4, 11 }, { 5, 10 }, { 6, 9 }, { 7, 8 } } })
+  OpenPage("farm")
+  local card = Card(key)
+  expect_eq(card.badge, "week", "de la semana")
+  expect(card.weekTag:GetText():find("de la semana", 1, true) and card.hereTag:GetText() == "" and not card.wantedTag:IsShown(), "solo «de la semana»")
+  -- «+N», en un hueco como los de los objetos
+  expect(card.moreBox:IsShown() and card.more:GetText() == "+2", "el hueco de «+2»")
+  expect_eq(rawget(card.moreBox, "_width"), FarmUI.CARD_ITEM_SIZE, "del tamaño de un objeto")
+  -- (Bruno 12-16: fuera «Ver ficha» al pasar el ratón)
+  expect_eq(card.open, nil, "sigue «Ver ficha»")
+  -- En tu zona: solo «Estás aquí» (la semana sigue en la ficha)
+  SetPlayerMap(card.spot.mapID)
+  ES:RenderFarm()
+  card = Card(key)
+  expect_eq(card.badge, "here", "estás aquí")
+  expect(card.hereTag:GetText():find("Estás aquí", 1, true) and card.weekTag:GetText() == "", "solo «Estás aquí»: %s", card.weekTag:GetText())
+  FarmUI.OpenDetail(key)
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect(d.badges.week:IsShown() and d.badges.here:IsShown(), "en la ficha, las dos")
+  FarmUI.CloseDetail()
+  SetPlayerMap(UNGORO)
+end)
+
+test("panel: Empezar/Terminar, Reiniciar y Zonas a la vista, sin menú «...» (restore-farm-panel-stats)", function()
+  -- (Bruno 12-17: «no me gusta el botón de 3 puntos, que sea un desplegable con más botones»)
+  FarmUI.ShowPanel()
+  local p = FarmUI.Panel()
+  expect_eq(p.menu, nil, "sigue el botón «...»")
+  expect_eq(p.menuBox, nil, "sigue el menú")
+  expect(rawget(p.reset, "_parent") == p and rawget(p.zones, "_parent") == p, "Reiniciar y Zonas no están en el panel")
+  expect_eq(rawget(p.start, "_points")[1][1], "BOTTOMLEFT", "Empezar, el primero")
+  expect_eq(rawget(p.reset, "_points")[1][2], p.start, "Reiniciar, a su lado")
+  expect_eq(rawget(p.zones, "_points")[1][2], p.reset, "Zonas, al final")
+  expect_eq(p.start:GetText(), "Empezar", "sin sesión")
+  expect(not p.reset:IsEnabled(), "Reiniciar encendido sin sesión")
+  Start()
+  FarmUI.RenderPanel()
+  expect_eq(p.start:GetText(), "Terminar", "con sesión, Empezar pasa a Terminar")
+  p.reset:GetScript("OnClick")(p.reset)
+  expect_eq(Farm.State(), "running", "Reiniciar deja la sesión en marcha desde cero")
+  Farm.Stop()
+  FarmUI.RenderPanel()
+  FarmUI.HidePanel()
+end)
+
+test("panel: lo esencial, oro por hora y debajo bichos, objetos y total; el dinero suelto en la lista (farm-panel-essentials)", function()
+  -- (Bruno 12-18: «los mobs que hemos matado, los ítems que hemos looteado, el dinero que hemos
+  -- hecho y la proporción dinero-hora»; fuera «Llevas X · media del spot», «Dinero despojado» y
+  -- «N objetos · X/h»)
+  ITEM_INFO[LINEN] = { name = "Linen Cloth", sell = 20 }
+  Start()
+  FarmUI.ShowPanel()
+  local p = FarmUI.Panel()
+  Wait(1800)
+  Loot({ { LINEN, 4 } }, { money = 350 })
+  FarmUI.RenderPanel()
+  expect_eq(FarmUI.ZoneAverage, nil, "sigue la media del spot")
+  expect(p.sub == nil and p.looted == nil and p.items == nil and p.kills == nil, "siguen las líneas de antes")
+  -- Las tres cifras, con su nombre encima, entre el oro por hora y la barra
+  local s = p.stats
+  expect_eq(s.kills.label:GetText(), "Bichos", "nombre de los bichos")
+  expect_eq(s.items.label:GetText(), "Objetos", "nombre de los objetos")
+  expect_eq(s.total.label:GetText(), "Total", "nombre del total")
+  expect_eq(s.kills.value:GetText(), "1 (2/h)", "un bicho en 30 min")
+  expect_eq(s.items.value:GetText(), "4", "cuatro telas")
+  expect_eq(s.total.value:GetText(), ES.Money(4 * 20 + 350), "lo que llevas")
+  local goldY = rawget(p.gold, "_points")[1][5]
+  local statY = rawget(s.kills.label, "_points")[1][5]
+  local barY = rawget(p.progressText, "_points")[1][5]
+  expect(goldY > statY and statY > barY, "orden: oro %s, cifras %s, barra %s", goldY, statY, barY)
+  for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
+    for _, k in ipairs({ "Bichos", "Objetos", "Total" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
+  -- Desde 1 de oro, sin el cobre (para que quepa)
+  expect_eq(FarmUI.PanelStats({ value = 17549, items = {}, kills = 0, seconds = 30 }).total, ES.Money(17500), "sin cobre")
+  expect_eq(FarmUI.PanelStats({ value = 0, items = {}, kills = 0, seconds = 30 }).kills, "0", "sin bichos, 0")
+  -- El dinero suelto, la última fila de la lista
+  local last = p.lines[#p.lines]
+  expect(last.title == "Dinero suelto" and last.value == ES.Money(350), "última fila: %s %s", tostring(last.title), tostring(last.value))
+  Farm.Stop()
+  FarmUI.RenderPanel()
+  expect(not s.kills.value:IsShown() and not s.total.label:IsShown(), "las cifras se ven sin sesión")
+  -- Sin dinero suelto, sin su fila
+  Start()
+  Wait(10)
+  Loot({ { LINEN, 1 } })
+  FarmUI.RenderPanel()
+  expect_eq(#p.lines, 1, "sin dinero, solo el lino")
+  Farm.Stop()
+  FarmUI.HidePanel()
+end)
 test("tarjeta: «+ X en raros» al lado del oro por hora (farm-cards-like-web)", function()
   Prices()
   ShortFarm()
@@ -2641,6 +3452,86 @@ test("tarjeta: «+ X en raros» al lado del oro por hora (farm-cards-like-web)",
   ShortFarm({ items = { { LIGHT_LEATHER, 41 } } })
   ES:RenderFarm()
   expect_eq(Card(FarmUI.Spots()[1].key).rare:GetText(), "", "sin raros, nada")
+end)
+
+test("tarjeta con estructura: nivel en etiqueta solo si no llega a 60, medidor en la bandeja (farm-card-badges)", function()
+  expect_eq(FarmUI.CardLevel({ minLevel = 50, maxLevel = 55 }), "Nv 50-55", "rango")
+  expect_eq(FarmUI.CardLevel({ minLevel = 52, maxLevel = 52 }), "Nv 52", "un nivel")
+  expect_eq(FarmUI.CardLevel({ minLevel = 54, maxLevel = 60 }), nil, "llega a 60")
+  expect_eq(FarmUI.CardLevel({ minLevel = 60, maxLevel = 60 }), nil, "60")
+  expect_eq(FarmUI.CardLevel({ minLevel = 0, maxLevel = 0 }), nil, "sin nivel")
+  expect_eq(FarmUI.CardLevel(nil), nil, "lo tuyo")
+  Prices()
+  ShortFarm({ minLevel = 50, maxLevel = 55 })
+  FarmUI.view.bracket = 0
+  OpenPage("farm")
+  local card = Card(FarmUI.Spots()[1].key)
+  expect(card.levelTag:IsShown(), "sin etiqueta en un spot de 50-55")
+  expect_eq(card.levelTag.text:GetText(), "Nv 50-55", "la etiqueta")
+  expect_eq(card.source:GetText(), "", "los niveles no se repiten en el cuerpo")
+  local z = rawget(card.zone, "_points")
+  local right
+  for _, p in ipairs(z) do if p[1] == "RIGHT" then right = p end end
+  expect(right and right[2] == card.levelTag, "la zona no deja sitio a la etiqueta")
+  expect(card.tray and card.farms:GetText():find("farmeo", 1, true), "la bandeja y cuántos farmeos")
+  expect(not AllText():find("Nivel 50", 1, true) and not AllText():find("Niveles 50", 1, true), "el nivel en texto suelto")
+  FarmUI.view.bracket = nil
+end)
+
+test("tarjeta de la comunidad sin hueco vacío entre los raros y la bandeja (captura de Bruno, farm-card-badges)", function()
+  Prices()
+  ShortFarm()
+  OpenPage("farm")
+  local card = Card(FarmUI.Spots()[1].key)
+  expect_eq(rawget(card, "_height"), FarmUI.CARD_H_SPOTS, "la tarjeta de la comunidad no es la baja")
+  expect(FarmUI.CARD_H_SPOTS < FarmUI.CARD_H, "la baja no es más baja: %s", tostring(FarmUI.CARD_H_SPOTS))
+  -- Lo de arriba (margen + mapa + oro + raros) y la bandeja (objetos + márgenes) llenan la tarjeta
+  local top = 4 + 108 + 9 + 18 + 4 + 12
+  local tray = FarmUI.CARD_ITEM_SIZE + 18 + 1
+  local gap = FarmUI.CARD_H_SPOTS - top - tray
+  expect(gap >= 2 and gap <= 10, "hueco entre los raros y la bandeja: %d px", gap)
+  -- Las tuyas, también bajas (farm-mine-like-spots: ya no llevan sesiones ni valor)
+  expect_eq(FarmUI.CardHeight({ { community = {} }, {} }), FarmUI.CARD_H_SPOTS, "con una tuya")
+  expect_eq(FarmUI.CardHeight({ { community = {} } }), FarmUI.CARD_H_SPOTS, "solo de la comunidad")
+end)
+
+test("el detalle lleva las mismas etiquetas que su tarjeta, con el mismo dibujo, no texto suelto (farm-detail-like-card)", function()
+  Prices()
+  ShortFarm({ minLevel = 50, maxLevel = 55, also = { "mobs" } })
+  FarmUI.view.bracket = 0
+  OpenPage("farm")
+  local spot = FarmUI.Spots()[1]
+  expect(spot.weekly, "el spot de prueba no es de la semana")
+  local card = Card(spot.key)
+  card:GetScript("OnClick")(card)
+  local d = ES:GetMainFrame().pages.farm.detail
+  local week, level = d.badges.week, d.badges.level
+  -- «de la semana»: la pastilla dorada (degradado o dorado liso, marco oscuro, brillo) con el texto oscuro de la tarjeta
+  expect(week:IsShown() and week.text:GetText() == card.weekTag:GetText(), "pastilla de la semana: %s / %s",
+    tostring(week.text:GetText()), tostring(card.weekTag:GetText()))
+  expect(week.shine and week.edge and week.bg, "la pastilla sin marco o brillo")
+  -- El nivel, igual que en la tarjeta
+  expect(level:IsShown() and level.text:GetText() == card.levelTag.text:GetText(), "nivel: %s", tostring(level.text:GetText()))
+  expect_eq(level.kind, card.levelTag.kind, "el mismo dibujo de nivel")
+  expect(not d.badges.wanted:IsShown(), "«Se busca» con «de la semana» (en la tarjeta gana la semana)")
+  -- Iconos de las dos actividades en cuadros; el título es solo la zona, sin repetir las actividades
+  -- (farm-run-totals, Bruno 12-15): sus nombres van en el tooltip de los iconos
+  expect(d.actIcons[1].bg:IsShown() and d.actIcons[2].icon:IsShown() and not d.actIcons[3].bg:IsShown(), "dos iconos en sus cuadros")
+  expect_eq(d.title:GetText(), d.model.zone, "título: solo la zona")
+  for _, name in ipairs({ FarmUI.ActivityName(spot.activity), FarmUI.ActivityName("mobs") }) do
+    expect(not d.title:GetText():find(name, 1, true), "el título repite «%s»: %s", name, d.title:GetText())
+  end
+  ResetTooltip()
+  d.actHit:GetScript("OnEnter")(d.actHit)
+  expect(table.concat(TOOLTIP, "\n"):find(FarmUI.ActivitiesName(spot), 1, true), "tooltip de los iconos:\n%s", table.concat(TOOLTIP, "\n"))
+  local hit = rawget(d.actHit, "_points")[1]
+  expect(hit[1] == "TOPLEFT" and hit[2] == d.actIcons[1].bg, "la zona del tooltip, sobre los iconos")
+  -- Las etiquetas en fila detrás del título y «N farmeos» al final, en gris; nada de «de la semana» en texto
+  expect_eq(rawget(week, "_points")[1][2], d.title, "la pastilla, detrás del título")
+  expect_eq(rawget(level, "_points")[1][2], week, "el nivel, detrás de la pastilla")
+  expect(d.tags:GetText():find("farmeo", 1, true) and not d.tags:GetText():find("de la semana", 1, true), "texto: %s", d.tags:GetText())
+  FarmUI.CloseDetail()
+  FarmUI.view.bracket = nil
 end)
 
 test("tarjeta: «+ X en raros» va en su línea, debajo del oro por hora (al lado se cortaba; captura de Bruno)", function()
@@ -2725,11 +3616,15 @@ test("detalle: sin datos de despojo no hay columna «Por despojo»; con ellos, s
   FarmUI.OpenDetail(key)
   ES:RenderFarm()
   expect_eq(d.lootHasDrop, true, "con datos")
-  expect(head.cols[3]:IsShown() and head.cols[3]:GetText():find("Por despojo", 1, true), "la columna con datos")
+  -- (en la columna de la derecha la cabecera es «%»; «Por despojo» lo explica su tooltip, farm-detail-fill)
+  expect(head.cols[3]:IsShown() and head.cols[3]:GetText():find("%", 1, true), "la columna con datos")
+  ResetTooltip()
+  head.tooltip(head)
+  expect(table.concat(TOOLTIP, "\n"):find("Por despojo", 1, true), "el tooltip explica «Por despojo» con datos")
   FarmUI.CloseDetail()
 end)
 
-test("detalle: los raros son orientativos, con «~» (farm-loot-table-honest)", function()
+test("detalle: los raros dicen solo «raro» (farm-confidence-levels), con «~» (farm-loot-table-honest)", function()
   Prices()
   Spawns()
   local key = ShortFarm()
@@ -2739,48 +3634,73 @@ test("detalle: los raros son orientativos, con «~» (farm-loot-table-honest)", 
   local rare, normal
   for _, row in ipairs(d.lootRows) do
     if row:IsShown() then
-      if row.cols[1]:GetText():find("orientativo", 1, true) then rare = row else normal = row end
+      if row.cols[1]:GetText():find("raro", 1, true) then rare = row else normal = row end
     end
   end
-  expect(rare, "falta la fila rara con «raro · orientativo»")
+  expect(rare, "falta la fila rara con «raro»")
+  expect(not rare.cols[1]:GetText():find("orientativo", 1, true), "sigue «orientativo»: %s", rare.cols[1]:GetText())
+  expect(rare.cols[1]:GetText():find(ES.SEP .. "raro|r", 1, true), "la etiqueta es «raro»: %s", rare.cols[1]:GetText())
   expect(rare.cols[2]:GetText():find("~", 1, true), "por hora del raro sin «~»: %s", rare.cols[2]:GetText())
   expect(rare.cols[4]:GetText():find("~", 1, true), "valor del raro sin «~»: %s", rare.cols[4]:GetText())
   expect(normal and not normal.cols[2]:GetText():find("~", 1, true), "la fila normal lleva «~»")
   expect(DetailText():find("~", 1, true), "Raros (aparte) sin «~»")
+  -- La ayuda de la cabecera: sin «orientativas»
+  local head = d.lootHead[1]
+  ResetTooltip()
+  head.tooltip(head)
+  local tip = table.concat(TOOLTIP, "\n")
+  expect(tip:find("Sus cifras pueden cambiar mucho.", 1, true) and not tip:find("orientativ", 1, true), "ayuda de raros:\n%s", tip)
   FarmUI.CloseDetail()
 end)
 
-test("tarjeta: «de la semana» es una pastilla dorada con estrella; sin semana, nada (Bruno: «más bonito»)", function()
+test("tarjeta: «de la semana» es una pastilla dorada solo con texto, sin estrella; sin semana, nada (Bruno 12-14)", function()
   Prices()
   ShortFarm()
   OpenPage("farm")
   local card = Card(FarmUI.Spots()[1].key)
   expect(card.weekTag:GetText():find("de la semana", 1, true), "el texto")
-  for _, k in ipairs({ "weekEdge", "weekBg", "weekShine", "weekStarBg", "weekStar" }) do
+  for _, k in ipairs({ "weekEdge", "weekBg", "weekShine" }) do
     expect(card[k] and card[k]:IsShown(), "falta o no se ve %s", k)
   end
+  expect(not card.weekStar and not card.weekStarBg, "la estrella con el círculo negro ya no está")
   ShortFarm({ weekly = false })
   ES:RenderFarm()
   local plain = Card(FarmUI.Spots()[1].key)
   expect_eq(plain.weekTag:GetText(), "", "sin semana, sin texto")
-  for _, k in ipairs({ "weekEdge", "weekBg", "weekShine", "weekStarBg", "weekStar" }) do
+  for _, k in ipairs({ "weekEdge", "weekBg", "weekShine" }) do
     expect(not plain[k]:IsShown(), "se ve %s sin ser de la semana", k)
   end
 end)
 
-test("panel: «Última:» en corto para que no choque con el reloj (captura de Bruno)", function()
-  expect_eq(FarmUI.ShortMoney(38639), ES.Money(40000), "3g 86s 39c -> 4g")
-  expect_eq(FarmUI.ShortMoney(133250), ES.Money(130000), "13g 32s 50c -> 13g")
-  expect_eq(FarmUI.ShortMoney(8639), ES.Money(8600), "86s 39c -> 86s")
-  expect_eq(FarmUI.ShortMoney(42), ES.Money(42), "cobre suelto")
+test("panel parado: sin «Última: X, Y/h»; /cj farm lo abre desplegado y /cj help lo dice (farm-panel-essentials)", function()
+  -- (Bruno 12-18: «lo del last, que no sé de dónde sale… quitemos lo del last del panel»)
   local farm = Farm.DB()
   farm.sessions[1] = Fake(1, TANARIS, "mobs", {}, 38639, 1043)
   FarmUI.ShowPanel()
   FarmUI.RenderPanel()
-  local text = FarmUI.Panel().status:GetText()
-  expect(text:find("Última:", 1, true), "sin la última: %s", text)
-  expect(not text:find(ES.Money(38639), 1, true), "sigue con plata y cobre: %s", text)
+  local p = FarmUI.Panel()
+  expect_eq(p.zone:GetText(), "Sin sesión", "título")
+  expect_eq(p.status:GetText(), "", "sigue la última sesión")
+  -- Plegado en la barra: /cj farm lo despliega; otra vez, lo cierra
+  FarmUI.SetCollapsed(true)
+  expect(not p:IsShown() and FarmUI.Mini():IsShown(), "no se plegó")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect(p:IsShown() and not FarmUI.Mini():IsShown(), "/cj farm no lo despliega")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect(not FarmUI.PanelShown(), "/cj farm otra vez no lo cierra")
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  expect(p:IsShown(), "/cj farm no lo vuelve a abrir desplegado")
   FarmUI.HidePanel()
+  -- /cj help: los comandos, con /cj farm
+  local n = #PRINTS
+  SlashCmdList.CRAFTERSJOURNAL("help")
+  local said = table.concat(PRINTS, "\n", n + 1)
+  expect(said:find("/cj farm", 1, true) and said:find("/cj scan", 1, true), "la ayuda: %s", said)
+  for _, k in ipairs({ "Comandos:", "abre o cierra la ventana del addon", "abre el panel de la sesión de farmeo",
+      "escanea la Casa de Subastas (con ella abierta)", "cancela el escaneo en curso", "abre las opciones",
+      "enseña u oculta el botón del minimapa" }) do
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
 end)
 
 ---------------------------------------------------------------------------
@@ -2802,14 +3722,14 @@ local function WithSamples(samples)
   return c.farms[1]
 end
 
-test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 8 objetos", function()
+test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 40 objetos (farm-run-totals)", function()
   Prices()
   local many = {}
   for i = 1, 40 do
     many[i] = RawSample(i, 100, 1)
     if i == 1 then
       many[i].items = {}
-      for k = 1, 12 do many[i].items[k] = { 1000 + k, k } end
+      for k = 1, 50 do many[i].items[k] = { 1000 + k, k, k * 3 } end
     end
   end
   many[2] = "nada"
@@ -2822,10 +3742,22 @@ test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 8 objetos", 
   local f = ES.FarmData.Read().farms[1]
   expect_eq(#f.samples, 30, "como mucho 30")
   expect_eq(f.samples[1].day, many[1].day, "en el orden del archivo (la más reciente primero)")
-  expect_eq(#f.samples[1].items, 8, "como mucho 8 objetos")
+  expect_eq(#f.samples[1].items, 40, "como mucho 40 objetos")
+  expect_eq(f.samples[1].items[2].count, 6, "con la cantidad de la sesión")
   expect_eq(f.samples[2].day, many[7].day, "las rotas (2 a 6) se saltan")
   expect_eq(#f.samples[2].items, 1, "solo el objeto con forma")
   expect_eq(f.samples[2].items[1].itemID, 8169, "el bueno")
+  expect_eq(f.samples[2].items[1].count, nil, "sin cantidad en A3 (app de antes): nil")
+  expect_eq(f.samples[2].money, nil, "sin money: nil")
+  -- La cantidad y el dinero total, con forma o nada (farm-run-totals)
+  WithSamples({ RawSample(1, 100, 1, { money = 250, items = { { 8169, 2, 4 }, { 8170, 1, 0 }, { 4304, 1, 2.5 } } }),
+    RawSample(2, 100, 1, { money = -1 }) })
+  local g = ES.FarmData.Read().farms[1]
+  expect_eq(g.samples[1].money, 250, "money")
+  expect_eq(g.samples[1].items[1].count, 4, "cantidad")
+  expect(g.samples[1].items[2].count == nil and g.samples[1].items[3].count == nil, "cantidades sin forma: nil")
+  expect_eq(#g.samples[1].items, 3, "los objetos siguen")
+  expect_eq(g.samples[2].money, nil, "money negativo: nil")
   -- Sin samples, o que no son una tabla: ninguna, sin error
   WithSamples(nil)
   expect_eq(#ES.FarmData.Read().farms[1].samples, 0, "sin el campo")
@@ -2833,7 +3765,7 @@ test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 8 objetos", 
   expect_eq(#ES.FarmData.Read().farms[1].samples, 0, "de otro tipo")
 end)
 
-test("muestras: oro por hora con tus precios y sin raros; por oro o por fecha; de 10 en 10; lo normal", function()
+test("farmeos: oro por hora con tus precios y sin raros; por oro o por fecha; el mejor; lo normal (farm-detail-runs)", function()
   Prices()
   -- (cuero: 10 de vendedor; un raro del farmeo: SILK, 0,05/h en 74,5 h = 3,7 veces)
   ITEM_INFO[SILK] = { name = "Silk Cloth", sell = 1000 }
@@ -2847,96 +3779,1151 @@ test("muestras: oro por hora con tus precios y sin raros; por oro o por fecha; d
   })
   farm.items[#farm.items + 1] = { SILK, 0.05 }
   local f = ES.FarmData.Read().farms[1]
-  local s = ES.FarmData.SampleRows(f)
+  local s = ES.FarmData.Runs(f)
   expect_eq(s.total, 5, "todas")
+  expect_eq(#s.rows, 5, "todas en el visor, sin páginas")
   expect_eq(s.order, "gold", "por oro por hora, por defecto")
   local got = {}
   for i, r in ipairs(s.rows) do got[i] = r.perHour end
   expect_eq(table.concat(got, ","), "50000,2000,1200,1100,600", "de más a menos (sin seda ni lino)")
+  expect_eq(s.best, 50000, "el mejor: el mayor oro por hora")
+  expect(s.rows[1].best, "marcado el mejor")
+  for i = 2, 5 do expect(not s.rows[i].best, "solo uno es el mejor (%d)", i) end
   expect(s.rows[1].outlier, "la de 50000 se sale")
   for i = 2, 5 do expect(not s.rows[i].outlier, "la %d es normal", i) end
   expect_eq(s.range.min, 600, "lo normal desde la peor normal")
   expect_eq(s.range.max, 2000, "hasta la mejor normal")
-  expect_eq(#s.rows[3].items, 1, "solo el cuero en la del día 1")
-  local d = ES.FarmData.SampleRows(f, "date")
+  -- El botín real del farmeo: todos sus objetos; los raros, marcados y sin sumar al oro
+  local r1 = s.rows[3]
+  expect_eq(#r1.items, 3, "cuero, seda y lino")
+  local byID = {}
+  for _, it in ipairs(r1.items) do byID[it.itemID] = it end
+  expect(not byID[LIGHT_LEATHER].rare and byID[SILK].rare and byID[LINEN].rare, "raros marcados")
+  expect_eq(byID[LIGHT_LEATHER].perHour, 20, "por hora, el de la muestra")
+  expect_eq(r1.moneyPerHour, 1000, "dinero suelto de la muestra")
+  local d = ES.FarmData.Runs(f, "date")
   expect_eq(d.rows[1].day, f.samples[1].day, "por fecha: la más nueva primero")
   expect_eq(d.rows[5].day, f.samples[5].day, "y la más vieja al final")
+  expect_eq(d.best, 50000, "por fecha, el mejor es el mismo")
+  for _, r in ipairs(d.rows) do expect_eq(r.best == true, r.perHour == 50000, "marcado por fecha") end
   -- Con menos de 4 no se busca lo que se sale; con menos de 2 normales, sin rango
   WithSamples({ RawSample(1, 100, 0), RawSample(2, 90000, 0) })
-  local two = ES.FarmData.SampleRows(ES.FarmData.Read().farms[1])
+  local two = ES.FarmData.Runs(ES.FarmData.Read().farms[1])
   expect(not two.rows[1].outlier and not two.rows[2].outlier, "con 2 no se marca nada")
   expect_eq(two.range.max, 90000, "rango con las dos")
   WithSamples({ RawSample(1, 100, 0) })
-  expect_eq(ES.FarmData.SampleRows(ES.FarmData.Read().farms[1]).range, nil, "una sola: sin rango")
-  -- Páginas de 10
-  local many = {}
-  for i = 1, 23 do many[i] = RawSample(i, i * 100, 0) end
-  WithSamples(many)
-  f = ES.FarmData.Read().farms[1]
-  local p1, p3, past = ES.FarmData.SampleRows(f, "gold", 1), ES.FarmData.SampleRows(f, "gold", 3), ES.FarmData.SampleRows(f, "gold", 9)
-  expect_eq(p1.pages, 3, "23 en 3 páginas")
-  expect_eq(#p1.rows, 10, "10 en la primera")
-  expect_eq(p1.rows[1].perHour, 2300, "la mejor primero")
-  expect_eq(#p3.rows, 3, "3 en la última")
-  expect_eq(p3.rows[3].perHour, 100, "la peor al final")
-  expect_eq(past.page, 3, "pasarse lleva a la última")
+  expect_eq(ES.FarmData.Runs(ES.FarmData.Read().farms[1]).range, nil, "una sola: sin rango")
+  expect_eq(ES.FarmData.SampleRows, nil, "fuera la lista por páginas")
 end)
 
-test("detalle: «Muestras (N)» con orden, páginas y lo normal; sin muestras, no sale", function()
+local function FigureText(d)
+  local out = {}
+  for i, l in ipairs(d.figLabels) do
+    if l:IsShown() then out[#out + 1] = l:GetText() .. " = " .. tostring(d.figValues[i]:GetText()) end
+  end
+  return table.concat(out, "\n")
+end
+
+test("mejor farmeo: solo entre los de 45 min o más; si ninguno llega, no hay mejor (elevate-farm-ui)", function()
+  Prices()
+  -- La 1: 20 min a 90000/h (un rato con suerte). La 2: 45 min justos a 3000/h. La 3: 1 h a 2000/h
+  WithSamples({ RawSample(1, 90000, 0, { seconds = 1200 }), RawSample(2, 3000, 0, { seconds = 2700 }),
+    RawSample(3, 2000, 0) })
+  expect_eq(ES.FarmData.BEST_MIN_SECONDS, 2700, "45 min")
+  local s = ES.FarmData.Runs(ES.FarmData.Read().farms[1])
+  expect_eq(s.best, 3000, "el mejor: el de 45 min, no el rato corto")
+  expect_eq(s.rows[1].perHour, 90000, "el corto sigue primero por oro")
+  expect(not s.rows[1].best and s.rows[2].best, "la medalla, en el de 45 min")
+  -- En la ficha: la casilla dice 3000 y la medalla no va en el corto
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect(d.tileBest:IsShown() and d.tileBest.value:GetText():find(ES.Money(3000), 1, true), "la casilla: %s", tostring(d.tileBest.value:GetText()))
+  FarmUI.RunIndex(1)
+  expect(not d.runBest:IsShown(), "medalla en el rato corto")
+  FarmUI.RunIndex(2)
+  expect(d.runBest:IsShown(), "sin medalla en el de 45 min")
+  FarmUI.CloseDetail()
+  -- Ninguno llega a 45 min: sin mejor, sin casilla ni medalla
+  WithSamples({ RawSample(1, 90000, 0, { seconds = 1200 }), RawSample(2, 3000, 0, { seconds = 2699 }) })
+  s = ES.FarmData.Runs(ES.FarmData.Read().farms[1])
+  expect(s.best == nil and s.bestRun == nil, "sin mejor: %s", tostring(s.best))
+  FarmUI.OpenDetail(key)
+  expect(d.tileAvg:IsShown() and not d.tileBest:IsShown(), "sin la casilla del mejor")
+  FarmUI.RunIndex(1)
+  expect(not d.runBest:IsShown(), "sin medalla")
+  FarmUI.CloseDetail()
+end)
+
+test("detalle: las criaturas en la columna, con el nombre y los niveles enteros y sin iconos (captura de Bruno 12-16)", function()
+  local rw = 264
+  local cols, iconsX, nIcons = FarmUI.MobCols(rw, true)
+  expect_eq(nIcons, 0, "sin iconos en la columna (van en el tooltip)")
+  expect(cols[1][2] >= 100, "el nombre, con sitio para «Child of Tortolla»: %s", tostring(cols[1][2]))
+  expect(cols[2][2] >= 44, "los niveles («57-58») enteros: %s", tostring(cols[2][2]))
+  expect(cols[1][1] <= cols[2][1] - cols[2][2] and cols[2][1] <= cols[3][1] - cols[3][2], "las columnas se pisan")
+  expect(cols[3][1] <= rw, "se sale de la fila")
+end)
+
+test("detalle: la nota del mapa va en una «i» con tooltip, no escrita encima (elevate-farm-ui)", function()
+  Prices()
+  Spawns()
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "chests", { [SMALLFISH] = 6 }, 6)
+  FarmUI.OpenDetail(TANARIS .. ":chests")
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect(not d.mapNote:IsShown(), "la nota sigue escrita sobre el mapa")
+  expect(d.mapInfo:IsShown(), "sin la «i»")
+  ResetTooltip()
+  d.mapInfo:GetScript("OnEnter")(d.mapInfo)
+  local tip = table.concat(TOOLTIP, "\n")
+  expect(tip:find("Los cofres no tienen sitios fijos", 1, true), "la nota, en el tooltip: %s", tip)
+  FarmUI.CloseDetail()
+end)
+
+test("detalle: casillas «Media de N farmeos» y «Mejor farmeo», sin repetir el oro (farm-detail-runs)", function()
   Prices()
   local many = {}
-  for i = 1, 23 do many[i] = RawSample(i, i * 100, 0) end
+  for i = 1, 14 do many[i] = RawSample(i, i * 100, 0) end
+  local farm = WithSamples(many)
+  farm.sessions, farm.moneyPerHour = 14, 0
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  local m = d.model
+  expect(d.tileAvg:IsShown() and d.tileBest:IsShown(), "las dos casillas")
+  -- (la maqueta) «Oro por hora» y, debajo de la cifra, «Lo normal · Media de N farmeos»
+  expect_eq(d.tileAvg.label:GetText(), "Oro por hora", "el título de la casilla grande")
+  expect(d.tileAvg.note:GetText():find("Media de 14 farmeos", 1, true), "con cuántos farmeos: %s", d.tileAvg.note:GetText())
+  expect(d.tileAvg.value:GetText():find(ES.Money(math.floor(m.figures.perHour + 0.5)), 1, true),
+    "la media es el oro por hora del spot: %s", d.tileAvg.value:GetText())
+  -- (la fecha entera, debajo en gris, farm-best-run-medal)
+  expect_eq(d.tileBest.label:GetText(), "Mejor farmeo", "el mejor, sin fecha en la etiqueta")
+  expect(d.tileBest.note:IsShown(), "con su nota")
+  expect_eq(d.tileBest.note:GetText(), FarmUI.SampleDay(many[14].day), "su fecha entera")
+  expect(d.tileBest.value:GetText():find(ES.Money(1400), 1, true), "el mejor es la muestra más alta: %s", d.tileBest.value:GetText())
+  -- (elevate-farm-ui, la maqueta) La media, grande y a todo el ancho de la columna; debajo, las
+  -- pequeñas en una fila (aquí solo el mejor: sin dinero suelto ni raros)
+  local colW = ES.UI.LIST_WIDTH - d.figX - 4
+  local pa, pb = rawget(d.tileAvg, "_points")[1], rawget(d.tileBest, "_points")[1]
+  local function Wd(t) return rawget(t, "_width") end
+  local function Ht(t) return rawget(t, "_height") end
+  expect_eq(Wd(d.tileAvg), colW, "la media, a todo el ancho de la columna")
+  expect_eq(Wd(d.tileBest), colW, "el mejor solo, a todo el ancho")
+  expect(pb[4] == pa[4] and -pb[5] >= -pa[5] + Ht(d.tileAvg), "el mejor, debajo de la media")
+  expect(Ht(d.tileAvg) > Ht(d.tileBest), "la media es la casilla grande")
+  expect(d.tileAvg.note:IsShown() and d.tileAvg.note:GetText():find("Lo normal: ", 1, true),
+    "«Lo normal», bajo la cifra grande: %s", tostring(d.tileAvg.note:GetText()))
+  local figs = FigureText(d)
+  -- Sin filas que repitan el oro: ni «Botín por hora» ni «Lo normal» ni «Dinero suelto» en la lista
+  for _, no in ipairs({ "Oro por hora", "Botín por hora", "Dinero suelto", "Lo normal", "Despojos por hora" }) do
+    expect(not figs:find(no, 1, true), "repite el oro con «%s»:\n%s", no, figs)
+  end
+  expect(not d.tileMoney:IsShown() and not d.tileRare:IsShown(), "sin dinero suelto ni raros, sin sus casillas")
+  -- Con dinero suelto: su casilla pequeña, debajo del mejor; «Botín por hora» ya no existe
+  CraftersJournalCommunity.farms[1].moneyPerHour = 500
+  FarmUI.CloseDetail()
+  FarmUI.OpenDetail(key)
+  figs = FigureText(d)
+  expect(not figs:find("Botín por hora", 1, true) and not figs:find("Dinero suelto", 1, true), "en filas:\n%s", figs)
+  expect(d.tileMoney:IsShown() and d.tileMoney.label:GetText() == "Dinero suelto", "la casilla del dinero suelto")
+  expect(d.tileMoney.value:GetText():find(ES.Money(500), 1, true), "su valor: %s", d.tileMoney.value:GetText())
+  expect_eq(d.tileMoney.note:GetText(), "por hora", "su nota")
+  -- En una fila con el mejor, del mismo ancho y alto
+  local pm = rawget(d.tileMoney, "_points")[1]
+  expect(pm[2] == d.tileBest and pm[3] == "TOPRIGHT", "el dinero suelto, a la derecha del mejor")
+  expect_near(Wd(d.tileMoney), (colW - 6) / 2, 0.01, "dos casillas: media columna cada una")
+  expect(Wd(d.tileBest) == Wd(d.tileMoney) and Ht(d.tileBest) == Ht(d.tileMoney), "iguales")
+  -- Sin muestras (app 0.1.2): la media sola, a todo el ancho; sin «Mejor farmeo» ni visor
+  WithSamples(nil)
+  FarmUI.CloseDetail()
+  FarmUI.OpenDetail(key)
+  expect(d.tileAvg:IsShown() and not d.tileBest:IsShown(), "sin muestras, sin el mejor")
+  expect(not d.runBox:IsShown() and not d.runBar:IsShown(), "sin muestras, sin visor ni barra")
+  expect(not d.tileAvg.note:GetText():find("Lo normal", 1, true), "sin muestras, sin lo normal")
+  FarmUI.CloseDetail()
+end)
+
+test("detalle: el visor de farmeos pasa con flechas, se apaga en los extremos y ordena por fecha (farm-detail-runs)", function()
+  Prices()
+  local many = {}
+  for i = 1, 14 do many[i] = RawSample(i, i * 100, i) end
+  many[1].items = { { LIGHT_LEATHER, 3 }, { SILK, 1 } }
   WithSamples(many)
   local key = (TANARIS + 1) .. ":skinning"
   FarmUI.OpenDetail(key)
   OpenPage("farm")
   local d = ES:GetMainFrame().pages.farm.detail
-  expect(d and d:IsShown(), "sin detalle")
-  expect(d.sampleTitle:IsShown(), "sin la sección")
-  expect_eq(d.sampleTitle:GetText(), "Muestras (23)", "título")
-  expect(d.sampleRange:GetText():find("Lo normal: de", 1, true), "lo normal: %s", d.sampleRange:GetText())
-  local shown = 0
-  for _, row in ipairs(d.sampleRows) do if row:IsShown() then shown = shown + 1 end end
-  expect_eq(shown, 10, "10 filas")
-  expect_eq(d.sampleRows[1].sample.perHour, 2300, "por oro por hora")
-  expect(not d.sortGold:IsEnabled() and d.sortDate:IsEnabled(), "el orden puesto, apagado")
-  expect_eq(d.pageText:GetText(), "Página 1 de 3", "páginas")
-  expect(d.pageText:IsShown() and not d.prevPage:IsEnabled() and d.nextPage:IsEnabled(), "en la primera")
-  -- Clic en «>»: la segunda página
-  d.nextPage:GetScript("OnClick")(d.nextPage)
-  expect_eq(d.pageText:GetText(), "Página 2 de 3", "a la 2")
-  expect_eq(d.sampleRows[1].sample.perHour, 1300, "la 11.ª")
-  -- Por fecha: vuelve a la página 1, la más nueva primero
-  d.sortDate:GetScript("OnClick")(d.sortDate)
-  expect_eq(d.pageText:GetText(), "Página 1 de 3", "otra vez en la 1")
-  expect_eq(d.sampleRows[1].sample.day, many[1].day, "la más nueva primero")
-  expect(d.sortGold:IsEnabled() and not d.sortDate:IsEnabled(), "ahora por fecha")
-  -- El tooltip de una fila: el día, el nivel y el oro por hora
+  -- (Bruno 12-16) «Lo que cae» siempre a la vista, a todo el ancho bajo el mapa; debajo, la
+  -- barra de los farmeos y la tabla del que toca: pasar de farmeo no quita «Lo que cae»
+  expect(d.runBar:IsShown() and d.lootPanel:IsShown() and d.runBox:IsShown(), "las dos tablas a la vez")
+  local lootAt, bar = rawget(d.lootPanel, "_points")[1], rawget(d.runBar, "_points")[1]
+  expect(lootAt[4] == 0 and -lootAt[5] >= 313, "«Lo que cae», debajo del mapa: %s", tostring(lootAt[5]))
+  expect_eq(d.lootPanel.width, ES.UI.LIST_WIDTH, "a todo el ancho")
+  expect(bar[4] == 0 and -bar[5] >= -lootAt[5] + rawget(d.lootPanel, "_height"), "la barra de los farmeos, debajo de «Lo que cae»")
+  expect(d.runAll == nil, "sigue el botón «Todos»")
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 14", "empieza en el primero")
+  expect(not d.runPrev:IsEnabled() and d.runNext:IsEnabled(), "< apagada en el primero")
+  -- El mejor, con la medalla y su tooltip; ya sin la etiqueta de texto (farm-best-run-medal)
+  expect(d.runBest:IsShown() and d.runBest.icon, "el primero por oro es el mejor: su medalla")
+  expect_eq(d.runBest.text, nil, "sin etiqueta de texto")
+  -- (Bruno 12-16: la ficha del Alba Argenta no se entendía) Una copa propia, de Media: el archivo está
+  expect_eq(FarmUI.MedalIcon(), "Interface\\AddOns\\CraftersJournal\\Media\\Farm\\Trophy", "la copa del addon")
+  local tga = io.open(ADDON_DIR .. "/Media/Farm/Trophy.tga", "rb")
+  if expect(tga, "no está Media/Farm/Trophy.tga") then
+    local head = tga:read(18); tga:close()
+    expect(head:byte(3) == 2 and head:byte(13) == 64 and head:byte(15) == 64 and head:byte(17) == 32, "TGA sin comprimir, 64x64 y con alfa")
+  end
   ResetTooltip()
-  d.sampleRows[1].tooltip(d.sampleRows[1])
-  local tip = table.concat(TOOLTIP, "\n")
-  expect(tip:find(FarmUI.SampleDay(many[1].day), 1, true) and tip:find("Nivel 50", 1, true), "tooltip:\n%s", tip)
-  -- Con 10 o menos, sin páginas; sin muestras, sin la sección
-  WithSamples({ RawSample(1, 100, 0) })
-  FarmUI.CloseDetail()
-  FarmUI.OpenDetail(key)
-  expect_eq(d.sampleTitle:GetText(), "Muestras (1)", "una")
-  expect(not d.pageText:IsShown() and not d.nextPage:IsShown(), "sin páginas")
-  expect(d.sampleRange:GetText():find("Con más muestras", 1, true), "sin rango: %s", d.sampleRange:GetText())
-  WithSamples(nil)
-  FarmUI.CloseDetail()
-  FarmUI.OpenDetail(key)
-  expect(not d.sampleTitle:IsShown() and not d.sortGold:IsShown(), "sin muestras, sin sección")
-  for _, row in ipairs(d.sampleRows) do expect(not row:IsShown(), "sin filas") end
+  d.runBest:GetScript("OnEnter")(d.runBest)
+  local tip = table.concat(TOOLTIP, "\n") .. tostring(rawget(GameTooltip, "_text"))
+  expect(tip:find("Mejor farmeo", 1, true), "tooltip «Mejor farmeo»: %s", tip)
+  expect(d.runInfo:GetText():find("Nv 50", 1, true), "nivel: %s", d.runInfo:GetText())
+  expect(d.runInfo:GetText():find(ES.Money(1400 + 14 * 10), 1, true), "oro por hora: %s", d.runInfo:GetText())
+  expect(not d.sortGold:IsEnabled() and d.sortDate:IsEnabled(), "el orden puesto, apagado")
+  -- La tabla del farmeo, debajo de su barra y a todo el ancho
+  local box = rawget(d.runBox, "_points")[1]
+  expect(-box[5] > -bar[5], "debajo de la barra: %s", tostring(box[5]))
+  expect_eq(box[4], 0, "el visor, desde la izquierda")
+  -- La tabla del farmeo: sus objetos, uno por fila
+  local function ShownRows()
+    local out = {}
+    for _, row in ipairs(d.runRows) do if row:IsShown() then out[#out + 1] = row end end
+    return out
+  end
+  local rows = ShownRows()
+  expect_eq(#rows, 2, "cuero y dinero suelto")
+  expect_eq(rows[1].itemID, LIGHT_LEATHER, "el cuero")
+  expect_eq(rows[1].cols[2]:GetText(), "14", "cantidad (sin ella en A3: por hora × 1 h)")
+  expect(rows[1].cols[3]:GetText():find("14.0", 1, true), "por hora: %s", rows[1].cols[3]:GetText())
+  expect_eq(rows[2].cols[1]:GetText(), "Dinero suelto", "el dinero suelto, al final")
+  -- > hasta el final
+  d.runNext:GetScript("OnClick")(d.runNext)
+  expect_eq(d.runTitle:GetText(), "Farmeo 2 de 14", "al 2")
+  expect(d.runPrev:IsEnabled(), "< encendida")
+  expect(not d.runBest:IsShown(), "el 2 no es el mejor")
+  for _ = 1, 20 do d.runNext:GetScript("OnClick")(d.runNext) end
+  expect_eq(d.runTitle:GetText(), "Farmeo 14 de 14", "no se pasa del último")
+  expect(not d.runNext:IsEnabled() and d.runPrev:IsEnabled(), "> apagada en el último")
+  -- El último por oro es el más pobre: el de cuero y seda (rara, marcada)
+  rows = ShownRows()
+  expect_eq(#rows, 3, "cuero, seda y dinero suelto")
+  expect(rows[2].cols[1]:GetText():find("raro", 1, true) or rows[1].cols[1]:GetText():find("raro", 1, true), "la seda, rara")
+  ResetTooltip()
+  rows[1].tooltip(rows[1])
+  expect(#TOOLTIP > 0, "tooltip del objeto")
+  d.runPrev:GetScript("OnClick")(d.runPrev)
+  expect_eq(d.runTitle:GetText(), "Farmeo 13 de 14", "< vuelve")
+  -- Por fecha: vuelve al primero, el más nuevo
+  d.sortDate:GetScript("OnClick")(d.sortDate)
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 14", "otra vez en el 1")
+  expect(d.runInfo:GetText():find(FarmUI.SampleDay(many[1].day), 1, true), "el más nuevo: %s", d.runInfo:GetText())
+  expect(d.sortGold:IsEnabled() and not d.sortDate:IsEnabled(), "ahora por fecha")
+  expect(d.lootPanel:IsShown() and d.lootRows[1]:IsShown(), "«Lo que cae» sigue a la vista al pasar de farmeo")
+  -- Sin el total de spots ni la lista de antes
+  expect_eq(d.sampleTitle, nil, "fuera «Muestras (N)»")
+  for _, k in ipairs({ "Muestras (%d)", "Página %d de %d", "Lo normal: de %s a %s por hora", "Lo que más cayó" }) do
+    expect(not ES.Locales.en[k], "sigue la clave «%s»", k)
+  end
+  for _, k in ipairs({ "Media de %d farmeos", "Mejor farmeo", "Farmeo %d de %d", "Lo normal" }) do
+    expect(ES.Locales.en[k] and ES.Locales.de[k] and ES.Locales.fr[k] and ES.Locales.ru[k], "falta «%s» en algún idioma", k)
+  end
+  expect(not ES.Locales.en["el mejor"], "sigue la clave «el mejor» (ahora es la medalla)")
   FarmUI.CloseDetail()
 end)
 
-test("muestras: textos en los 4 idiomas", function()
-  for _, key in ipairs({ "Muestras (%d)", "Por oro por hora", "Por fecha", "Lo normal: de %s a %s por hora",
-    "Con más muestras saldrá lo normal de este spot.", "Día", "Duración", "Lo que más cayó", "fuera de lo normal",
-    "Fuera de lo normal: no cuenta en el rango.", "Página %d de %d" }) do
+test("visor: cada objeto con la cantidad de toda la sesión, por hora y lo que vale (farm-run-totals)", function()
+  Prices()
+  -- 100 cueros en 2 h (50/h), un raro y 3000 cobre de dinero suelto (1500/h)
+  ITEM_INFO[SILK] = { name = "Silk Cloth", sell = 1000 }
+  ES.db.scans[ES:RealmKey()].items[SILK] = nil
+  WithSamples({ RawSample(1, 1500, 0, { seconds = 7200, money = 3000,
+    items = { { LIGHT_LEATHER, 50, 100 }, { SILK, 0.5, 1 } } }), RawSample(2, 1, 0) })
+  local f = ES.FarmData.Read().farms[1]
+  local r = ES.FarmData.Runs(f).rows[1]
+  local byID = {}
+  for _, it in ipairs(r.items) do byID[it.itemID] = it end
+  local price = ES.Farm.ItemValue(LIGHT_LEATHER)
+  expect_eq(byID[LIGHT_LEATHER].count, 100, "la cantidad de A3")
+  expect_eq(byID[LIGHT_LEATHER].perHour, 50, "por hora")
+  expect_eq(byID[LIGHT_LEATHER].worth, price * 100, "lo que vale la cantidad")
+  expect_eq(byID[LIGHT_LEATHER].value, price * 50, "y por hora (para el oro por hora)")
+  expect_eq(r.money, 3000, "dinero total")
+  -- En el visor: cantidad, /h y valor
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  FarmUI.RunIndex(1)
+  local head = d.runHead[1]
+  local names = {}
+  for c = 1, 4 do names[c] = head.cols[c]:GetText() or "" end
+  for c, want in ipairs({ "Objeto", "Cantidad", "/h", "Valor" }) do
+    expect(names[c]:find(want, 1, true), "cabecera %d: %s", c, names[c])
+  end
+  local shown = {}
+  for _, row in ipairs(d.runRows) do if row:IsShown() then shown[#shown + 1] = row end end
+  local leather, money
+  for _, row in ipairs(shown) do
+    if row.itemID == LIGHT_LEATHER then leather = row end
+    if row.cols[1]:GetText() == "Dinero suelto" then money = row end
+  end
+  expect(leather, "fila del cuero")
+  expect_eq(leather.cols[2]:GetText(), "100", "cantidad")
+  expect(leather.cols[3]:GetText():find("50.0", 1, true), "por hora: %s", leather.cols[3]:GetText())
+  expect(leather.cols[4]:GetText():find(ES.Money(price * 100), 1, true), "valor: %s", leather.cols[4]:GetText())
+  expect(money, "fila del dinero")
+  expect(money.cols[3]:GetText():find(ES.Money(1500), 1, true), "dinero por hora: %s", money.cols[3]:GetText())
+  expect_eq(money.cols[4]:GetText(), ES.Money(3000), "dinero total")
+  -- Sin cantidad ni money en A3 (app de antes): por hora × duración
+  WithSamples({ RawSample(1, 1500, 0, { seconds = 7200, items = { { LIGHT_LEATHER, 50 } } }) })
+  local old = ES.FarmData.Runs(ES.FarmData.Read().farms[1]).rows[1]
+  expect_eq(old.items[1].count, 100, "cantidad estimada")
+  expect_eq(old.money, 3000, "dinero estimado")
+  FarmUI.CloseDetail()
+end)
+
+test("mejor farmeo: lo que ganó su día en tu AH, con la fecha y lo que valdría hoy (farm-best-run-then)", function()
+  Prices()
+  local ah = ES:RealmKey()
+  -- La 1: hoy 1000/h, su día 9000/h. La 2: hoy 3000/h, su día 2000/h. La 3: sin valor de su día (otra AH)
+  WithSamples({
+    RawSample(1, 1000, 0, { perHourThen = { [ah] = 9000, ["gm99-Horde"] = 1 } }),
+    RawSample(2, 3000, 0, { perHourThen = { [ah] = 2000, [5] = 7, x = "y" } }),
+    RawSample(3, 2500, 0, { perHourThen = { ["gm99-Horde"] = 99999 } }),
+  })
+  local f = ES.FarmData.Read().farms[1]
+  expect_eq(f.samples[2].perHourThen[ah], 2000, "se lee")
+  expect(f.samples[2].perHourThen[5] == nil and f.samples[2].perHourThen.x == nil, "lo que no tiene forma se salta")
+  local s = ES.FarmData.Runs(f)
+  expect_eq(s.best, 9000, "el mejor es el que más ganó su día")
+  expect_eq(s.bestRun.day, f.samples[1].day, "la 1")
+  expect(s.bestRun.best and not s.rows[1].best, "la etiqueta va en la 1, aunque por oro de hoy va la 2")
+  expect_eq(s.rows[1].perHour, 3000, "el visor sigue por el oro de hoy")
+  -- En el detalle: «Mejor farmeo · fecha», su día y debajo lo de hoy; las casillas, más altas
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect_eq(d.tileBest.label:GetText(), "Mejor farmeo", "la etiqueta, sola")
+  expect(d.tileBest.value:GetText():find(ES.Money(9000), 1, true), "su día: %s", d.tileBest.value:GetText())
+  expect(d.tileBest.note:IsShown() and d.tileBest.note:GetText():find(FarmUI.SampleDay(f.samples[1].day), 1, true),
+    "la fecha entera en la nota: %s", tostring(d.tileBest.note:GetText()))
+  -- (la maqueta: en la casilla, solo la fecha; lo que vale hoy, en su tooltip)
+  expect(d.tileBest.tip and d.tileBest.tip:find(ES.Money(1000), 1, true), "hoy, en el tooltip: %s", tostring(d.tileBest.tip))
+  ResetTooltip()
+  d.tileBest:GetScript("OnEnter")(d.tileBest)
+  expect(table.concat(TOOLTIP, "\n"):find("hoy vale", 1, true), "tooltip del mejor: %s", table.concat(TOOLTIP, "\n"))
+  expect(not d.tileAvg.note:GetText():find("hoy", 1, true), "la media, sin «hoy»")
+  -- El visor: «ese día» en la línea del farmeo que lo trae
+  FarmUI.RunIndex(1)
+  expect(d.runInfo:GetText():find(ES.Money(2000), 1, true), "ese día en el visor: %s", d.runInfo:GetText())
+  FarmUI.CloseDetail()
+  -- Sin perHourThen (servidor o app de antes): como antes, el de hoy, sin nota
+  WithSamples({ RawSample(1, 1000, 0), RawSample(2, 3000, 0) })
+  FarmUI.OpenDetail(key)
+  expect(d.tileBest.value:GetText():find(ES.Money(3000), 1, true), "el de hoy: %s", d.tileBest.value:GetText())
+  expect_eq(d.tileBest.note:GetText(), FarmUI.SampleDay(ES.FarmData.Read().farms[1].samples[2].day), "solo la fecha")
+  FarmUI.RunIndex(1)
+  expect(not d.runInfo:GetText():find("ese día", 1, true), "sin «ese día»: %s", d.runInfo:GetText())
+  FarmUI.CloseDetail()
+end)
+
+test("ficha: las tres casillas pequeñas en una fila, con la fecha entera y sin cortes en ningún idioma (la maqueta)", function()
+  Prices()
+  local ah = ES:RealmKey()
+  ITEM_INFO[SILK] = { name = "Silk Cloth", sell = 1000 }
+  ES.db.scans[ES:RealmKey()].items[SILK] = nil
+  local farm = WithSamples({ RawSample(1, 285400, 0, { perHourThen = { [ah] = 300000 } }),
+    RawSample(2, 495400, 0, { perHourThen = { [ah] = 2895400 } }) })
+  farm.moneyPerHour = 500
+  farm.items[#farm.items + 1] = { SILK, 0.05 } -- (un raro)
+  local key = (TANARIS + 1) .. ":skinning"
+  local hadDate = date
+  date = date or os.date
+  local day = FarmUI.SampleDay(ES.FarmData.Read().farms[1].samples[2].day)
+  expect(day:find("^%d%d/%d%d/%d%d%d%d$"), "día, mes y año: %s", day)
+  -- Medida a ojo de la letra pequeña del juego: 6.5 px por letra
+  local W = 6.5
+  local colW = ES.UI.LIST_WIDTH - (470 + 8 + 14) - 4
+  local room = (colW - 12) / 3 - 12
+  local function Measure(self)
+    local w = 0
+    local text = (self._text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "MM")
+    for line in (text .. "\n"):gmatch("(.-)\n") do w = math.max(w, W * #line:gsub("[\128-\191]", "")) end
+    return w
+  end
+  expect(W * #day <= room, "la fecha entera cabe en un tercio de la columna")
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    ES:SetLanguage(lang)
+    RunTimers()
+    OpenPage("farm")
+    FarmUI.OpenDetail(key)
+    local d = ES:GetMainFrame().pages.farm.detail
+    local tiles = { d.tileBest, d.tileMoney, d.tileRare }
+    for _, t in ipairs(tiles) do t.label.GetUnboundedStringWidth = Measure end
+    FarmUI.CloseDetail()
+    FarmUI.OpenDetail(key)
+    expect(d.tileBest:IsShown() and d.tileMoney:IsShown() and d.tileRare:IsShown(), "%s: las tres casillas", lang)
+    expect_eq(d.tileBest.note:GetText(), day, lang .. ": la fecha entera, sola")
+    expect(d.tileBest.tip and d.tileBest.tip:find(ES.L["hoy vale %s"]:gsub("%%s.*", ""), 1, true), "%s: «hoy», en el tooltip", lang)
+    local p2, p3 = rawget(d.tileMoney, "_points")[1], rawget(d.tileRare, "_points")[1]
+    expect(p2[2] == d.tileBest and p3[2] == d.tileMoney, "%s: en una fila", lang)
+    for _, t in ipairs(tiles) do
+      expect_near(rawget(t, "_width"), (colW - 12) / 3, 0.01, lang .. ": un tercio cada una")
+      expect_eq(rawget(t, "_height"), rawget(d.tileBest, "_height"), lang .. ": igual de altas")
+      -- (cada línea de la etiqueta cabe: si no cabía en una, va en dos)
+      expect(Measure(t.label) <= room, "%s: se corta «%s» (%.0f > %.0f)", lang, tostring(t.label:GetText()), Measure(t.label), room)
+      t.label.GetUnboundedStringWidth = nil
+    end
+    FarmUI.CloseDetail()
+  end
+  date = hadDate
+  ES:SetLanguage("es")
+  RunTimers()
+  for _, k in ipairs({ "por hora", "no cuentan" }) do
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
+end)
+
+---------------------------------------------------------------------------
+-- El detalle sin huecos junto al mapa (farm-detail-fill)
+---------------------------------------------------------------------------
+local MAP_BOTTOM = 26 + 8 + 313 + 8 -- la barra, el margen, el mapa y su marco
+
+-- Dónde acaba la última cifra de la derecha (cada fila mide 21)
+local function FiguresBottom(d)
+  local last
+  for _, l in ipairs(d.figLabels) do if l:IsShown() then last = l end end
+  return -rawget(last, "_points")[1][5] - 2 + 21
+end
+
+local function PanelTop(p) return -rawget(p, "_points")[1][5] end
+local function H(p) return rawget(p, "_height") end
+
+test("detalle sin muestras (Monte Hyjal, app 0.1.2): «Lo que cae» a todo el ancho bajo el mapa, sin barra (elevate-farm-ui)", function()
+  Prices()
+  local farm = WithSamples(nil)
+  farm.sessions, farm.moneyPerHour = 14, 0
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect(d.tileAvg:IsShown() and not d.tileBest:IsShown(), "la media sola")
+  expect(not d.runBar:IsShown() and not d.runBox:IsShown(), "sin muestras: sin barra ni farmeo")
+  local p = d.lootPanel
+  expect(p:IsShown(), "sin el panel de «Lo que cae»")
+  local pt = rawget(p, "_points")[1]
+  expect(pt[2] == d and pt[4] == 0, "desde la izquierda: x = %s", tostring(pt[4]))
+  expect_eq(p.width, ES.UI.LIST_WIDTH, "a todo el ancho")
+  local gap = PanelTop(p) - MAP_BOTTOM
+  expect(gap >= 0 and gap <= 16, "justo debajo del mapa: hueco de %s", tostring(gap))
+  expect_eq(d.lootTitle:GetText(), "Lo que cae", "el título en la franja")
+  expect(d.lootRows[1]:IsShown() and d.lootRows[1].cols[1]:GetText():find("Light Leather", 1, true), "el cuero, primero: %s",
+    d.lootRows[1].cols[1]:GetText())
+  expect(d.lootRows[1].edge:IsShown(), "el icono, con el borde de su calidad")
+  -- (las cifras, sin «/h»: va en la cabecera)
+  expect(not d.lootRows[1].cols[2]:GetText():find("/h", 1, true) and not d.lootRows[1].cols[4]:GetText():find("/h", 1, true),
+    "«/h» repetido en la fila: %s, %s", d.lootRows[1].cols[2]:GetText(), d.lootRows[1].cols[4]:GetText())
+  expect(d.lootHead[1].cols[4]:GetText():find("Valor/h", 1, true), "«/h», en la cabecera")
+  -- Las criaturas (aquí, la nota de que no hay datos) caben junto al mapa: a la derecha, bajo las cifras
+  expect_eq(d.mobsCompact, true, "las criaturas, en la columna")
+  local mp = rawget(d.mobPanel, "_points")[1]
+  expect_eq(mp[4], d.figX, "su panel, en la columna")
+  local mgap = PanelTop(d.mobPanel) - FiguresBottom(d)
+  expect(mgap >= 0 and mgap <= 10, "justo debajo de las cifras: hueco de %s", tostring(mgap))
+  expect(PanelTop(d.mobPanel) + H(d.mobPanel) <= MAP_BOTTOM, "sin pasar del mapa")
+  expect(not d.lootMore[1]:IsShown(), "sin «+N más» con 2 objetos")
+  FarmUI.CloseDetail()
+end)
+
+test("detalle: «Lo que cae» con más de 10 objetos: 9 filas y «+N más» con los demás en su tooltip", function()
+  Prices()
+  local c = Community(1)
+  local f = c.farms[1]
+  f.items = {}
+  for k = 1, 16 do
+    ITEM_INFO[1000 + k] = { name = "Cosa " .. k, sell = 100 - k }
+    f.items[k] = { 1000 + k, 30 }
+  end
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  local n = #d.model.items
+  expect_eq(d.lootShown, 9, "nueve filas y la de «+N más»: diez como mucho")
+  local more = d.lootMore[1]
+  expect(more:IsShown(), "sin «+N más»")
+  expect_eq(more.cols[1]:GetText():gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""), "+" .. (n - d.lootShown) .. " más", "el texto")
+  local p = d.lootPanel
+  expect(PanelTop(p) >= MAP_BOTTOM and rawget(p, "_points")[1][4] == 0, "bajo el mapa, desde la izquierda")
+  for i = d.lootShown + 1, #d.lootRows do expect(not d.lootRows[i]:IsShown(), "fila %d de más", i) end
+  ResetTooltip()
+  more.tooltip(more)
+  local tip = table.concat(TOOLTIP, "\n")
+  local last = d.model.items[n]
+  expect(tip:find(ITEM_INFO[last.itemID].name, 1, true), "el último, en el tooltip:\n%s", tip)
+  -- Con 10 justos, todos y sin «+N más»
+  for k = 11, 16 do f.items[k] = nil end
+  FarmUI.CloseDetail()
+  FarmUI.OpenDetail(key)
+  expect(#d.model.items > 10 or (d.lootShown == #d.model.items and not d.lootMore[1]:IsShown()), "con 10, todos")
+  FarmUI.CloseDetail()
+end)
+
+test("detalle: la parte del valor es una barra en su columna y su número va en el tooltip; columnas que caben", function()
+  Prices()
+  local key = ShortFarm()
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  local row = d.lootRows[1]
+  local it = d.model.items[1]
+  expect(row.bar:IsShown(), "sin raya")
+  local rw = d.lootPanel.width - 2
+  -- (la maqueta: «Parte del valor» es una columna con su barra de 110, sin texto en las filas)
+  expect_near(row.barWidth, it.share * 110, 0.01, "largo proporcional a la parte del valor")
+  expect(row.track and row.track:IsShown(), "sin el carril de la barra")
+  expect(not row.cols[5]:IsShown(), "texto en la columna de la barra")
+  expect(d.lootHead[1].cols[5]:IsShown() and d.lootHead[1].cols[5]:GetText():find("Parte del valor", 1, true), "la cabecera de la columna")
+  ResetTooltip()
+  row.tooltip(row)
+  local tip = table.concat(TOOLTIP, "\n")
+  expect(tip:find("Parte del valor", 1, true) and tip:find(string.format("%.0f %%", it.share * 100), 1, true), "el número, en el tooltip:\n%s", tip)
+  -- Todas las columnas, dentro de la fila; el nombre, a la izquierda de «/h»
+  local cols = FarmUI.LootCols(rw, true)
+  for c, col in pairs(cols) do
+    expect(col[1] <= rw and col[1] - col[2] >= 0, "la columna %d se sale: %s, %s", c, col[1], col[2])
+  end
+  expect(cols[1][1] <= cols[2][1] - cols[2][2], "el nombre pisa «/h»")
+  local mc, iconsX, nIcons = FarmUI.MobCols(rw, true)
+  expect(iconsX >= mc[1][1] and iconsX + nIcons * 17 <= mc[2][1] - mc[2][2], "los iconos de las criaturas pisan algo")
+  -- Las claves nuevas, en los 4 idiomas
+  for _, k in ipairs({ "/h", "Valor/h", "+%d más" }) do
+    expect(ES.Locales.en[k] and ES.Locales.de[k] and ES.Locales.fr[k] and ES.Locales.ru[k], "falta «%s» en algún idioma", k)
+  end
+  FarmUI.CloseDetail()
+end)
+
+-- (fit-ui-texts) Ancho estimado de un texto en letra de 10 px, como en el juego: letras
+-- estrechas 3 px, anchas 8,5, cirílico 6,2, el resto 5,6; un icono de moneda, 12
+local function TextW(s)
+  s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+  local icons = select(2, s:gsub("|T.-|t", ""))
+  s = s:gsub("|T.-|t", "")
+  local w = icons * 12
+  for ch in s:gmatch("[%z\1-\127\192-\255][\128-\191]*") do
+    if #ch > 1 then w = w + ((ch:byte(1) == 208 or ch:byte(1) == 209) and 6.2 or 5.6)
+    elseif ch:find("[iljtfr%.,:;' ]") then w = w + 3
+    elseif ch:find("[mwMW]") then w = w + 8.5
+    else w = w + 5.6 end
+  end
+  return w
+end
+
+test("fit-ui-texts: «Lo que cae» y las criaturas caben en sus columnas en los 4 idiomas", function()
+  local COIN = "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0:2:0|t"
+  local rw = 264 -- (el ancho de las filas del panel de las criaturas en la columna de la derecha)
+  local loot, lootDrop = FarmUI.LootCols(rw, false), FarmUI.LootCols(rw, true)
+  local mobs = FarmUI.MobCols(rw, true)
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    ES.lang = lang
+    local L = ES.L
+    -- Desde 100/h, sin decimal; antes, con uno
+    expect(not FarmUI.RateText(123.4):find("[.,]"), "[%s] 123,4/h con decimal: %s", lang, FarmUI.RateText(123.4))
+    expect(FarmUI.RateText(12.34):find("12[.,]3"), "[%s] 12,34/h sin decimal: %s", lang, FarmUI.RateText(12.34))
+    expect(not L["%.1f/h"]:find("Std", 1, true), "[%s] «/Std.» no cabe: %s", lang, L["%.1f/h"])
+    -- «~99.9/h» y «~14g 47s/h» (el peor caso de cada una), en las dos formas de la tabla
+    local rate = "~" .. FarmUI.RateText(99.94)
+    local value = "~" .. string.format(L["%s/h"], "14" .. COIN .. " 47" .. COIN)
+    for _, cols in ipairs({ loot, lootDrop }) do
+      expect(TextW(rate) <= cols[2][2], "[%s] «%s» (%.0f px) no cabe en «/h» (%d)", lang, rate, TextW(rate), cols[2][2])
+      expect(TextW(value) <= cols[4][2], "[%s] «%s» (%.0f px) no cabe en «Valor/h» (%d)", lang, value, TextW(value), cols[4][2])
+    end
+    -- Las criaturas en la columna: «123 despojos» y «12.3/h»
+    for _, t in ipairs({ string.format(L["%d despojos"], 123), FarmUI.RateText(12.34) }) do
+      expect(TextW(t) <= mobs[3][2], "[%s] «%s» (%.0f px) no cabe en la columna de las criaturas (%d)", lang, t, TextW(t), mobs[3][2])
+    end
+  end
+  ES.lang = "es"
+end)
+
+test("fit-ui-texts: los botones del panel de farmeo, cada uno del ancho de su texto", function()
+  Start()
+  SlashCmdList.CRAFTERSJOURNAL("farm")
+  local p = FarmUI.Panel()
+  expect(p and p.start, "sin panel")
+  -- (restore-farm-panel-stats: Empezar/Terminar, Reiniciar y Zonas a la vista)
+  local total = 290 - 2 * 12 - 2 * 4
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    ES.lang = lang
+    local L = ES.L
+    for _, texts in ipairs({ { L["Empezar"] }, { L["Terminar"] } }) do
+      p.start:SetText(texts[1])
+      p.reset:SetText(L["Reiniciar"])
+      p.zones:SetText(L["Zonas"])
+      FarmUI.LayoutPanelButtons(p)
+      local sum = 0
+      for _, b in ipairs({ p.start, p.reset, p.zones }) do
+        local w = rawget(b, "_width")
+        sum = sum + w
+        expect(w >= b:GetTextWidth() + 8, "[%s] «%s» (%d px) no cabe en su botón (%d)", lang, b:GetText(), b:GetTextWidth(), w)
+      end
+      expect(sum <= total, "[%s] los botones se salen del panel: %d > %d", lang, sum, total)
+    end
+  end
+  ES.lang = "es"
+end)
+
+---------------------------------------------------------------------------
+-- La nota del admin de un spot (farm-spot-note)
+---------------------------------------------------------------------------
+test("nota del spot: se lee de A3 sin espacios de más; vacía o que no es texto, nada", function()
+  local c = Community(1)
+  c.farms[1].note = "  Rodea el lago\n\n y vuelve  "
+  expect_eq(ES.FarmData.Read().farms[1].note, "Rodea el lago y vuelve", "limpia")
+  expect_eq(ES.FarmData.Spot((TANARIS + 1) .. ":skinning").note, "Rodea el lago y vuelve", "en el spot")
+  for _, bad in ipairs({ "   ", 7, false }) do
+    c.farms[1].note = bad
+    expect_eq(ES.FarmData.Read().farms[1].note, nil, "nada con " .. tostring(bad))
+  end
+  c.farms[1].note = nil
+  expect_eq(ES.FarmData.Read().farms[1].note, nil, "sin el campo")
+end)
+
+test("detalle: la nota sale bajo las cifras con la cita de la ruta; sin nota, no sale", function()
+  Prices()
+  local c = Community(1)
+  c.farms[1].note = "Rodea el lago en sentido horario; de noche hay menos gente."
+  local key = (TANARIS + 1) .. ":skinning"
+  FarmUI.OpenDetail(key)
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect(d and d:IsShown(), "sin detalle")
+  local row = d.noteView.rows[1]
+  expect(d.noteHost:IsShown() and row and row:IsShown(), "sin la nota")
+  -- La misma fila de cita que la ruta (ProfessionUI: line.quote): comillas y texto
+  expect_eq(row.quote:GetText(), c.farms[1].note, "el texto")
+  expect(row.quoteOpen:IsShown() and row.quoteClose:IsShown(), "sin las comillas")
+  expect(not row.title:GetText() or row.title:GetText() == "", "sin título")
+  -- En la columna de las cifras, debajo de la última
+  local p = d.noteHost._points[1]
+  local x, y = p[4], p[5]
+  expect_eq(x, d.figX, "en la columna de la derecha")
+  expect(y < -(21 * 4), "debajo de las cifras: %s", tostring(y))
+  expect_eq(ES.UI.ListWidth(d.noteView), ES.UI.LIST_WIDTH - d.figX, "del ancho de la columna")
+  -- Sin nota: no sale
+  c.farms[1].note = nil
+  FarmUI.CloseDetail()
+  FarmUI.OpenDetail(key)
+  expect(not d.noteHost:IsShown(), "sin nota, sin cita")
+  for _, r in ipairs(d.noteView.rows) do expect(not r:IsShown(), "sin filas") end
+  FarmUI.CloseDetail()
+end)
+
+test("farmeos del detalle: textos en los 4 idiomas (farm-detail-runs)", function()
+  for _, key in ipairs({ "Por oro por hora", "Por fecha", "fuera de lo normal", "Media de 1 farmeo",
+    "Media de %d farmeos", "Mejor farmeo", "Lo normal", "Farmeo %d de %d", "Nv %s" }) do
     for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
       expect(ES.Locales[lang] and ES.Locales[lang][key], "falta «%s» en %s", key, lang)
     end
   end
+end)
+
+---------------------------------------------------------------------------
+-- Hacia los 60 minutos y «Se busca» (farm-hour-progress)
+---------------------------------------------------------------------------
+test("panel: barra hacia los 60 min con el tiempo grabado; sin sesión no se ve (farm-hour-progress)", function()
+  expect_eq(FarmUI.COUNTS_AFTER, 3600, "el umbral")
+  -- (elevate-farm-ui, Bruno 12-16) Por vueltas: los minutos que faltan para la hora; al
+  -- completarla, la barra vuelve a 0 y a la derecha sale «x1», luego «x2»…
+  local p0 = FarmUI.HourProgress(0)
+  expect_eq(p0.text, "Faltan 60 min para completar la hora", "a 0")
+  expect_eq(p0.fill, 0, "a 0, vacía")
+  expect(not p0.done and p0.badge == nil and p0.hours == 0, "a 0 ya lleva horas")
+  local p59 = FarmUI.HourProgress(3599)
+  expect_eq(p59.text, "Faltan 1 min para completar la hora", "a 59:59")
+  expect_near(p59.fill, 3599 / 3600, 0.0001, "casi llena")
+  local p60 = FarmUI.HourProgress(3600)
+  expect_eq(p60.text, "Faltan 60 min para la siguiente hora", "a 60: vuelve a empezar")
+  expect(p60.done and p60.fill == 0 and p60.badge == "x1" and p60.hours == 1, "a 60: a 0 y «x1»")
+  local p90 = FarmUI.HourProgress(5400)
+  expect(p90.fill == 0.5 and p90.badge == "x1" and p90.left == 30, "a 90 min: media barra y «x1»")
+  local p150 = FarmUI.HourProgress(9000)
+  expect(p150.fill == 0.5 and p150.badge == "x2", "a 150 min: «x2»")
+
+  FarmUI.ShowPanel()
+  local panel = FarmUI.Panel()
+  FarmUI.RenderPanel()
+  expect(not panel.progressText:IsShown() and not panel.progressBg:IsShown() and not panel.progressFill:IsShown(),
+    "sin sesión se ve la barra")
+  local cur = Start()
+  FarmUI.RenderPanel()
+  expect(panel.progressText:IsShown() and panel.progressBg:IsShown(), "con sesión no se ve")
+  expect_eq(panel.progressText:GetText(), "Faltan 60 min para completar la hora", "al empezar")
+  expect_eq(panel.progressBadge:GetText(), "", "sin horas hechas, sin «x»")
+  -- 30 min y 29 más: 59 min grabados
+  Wait(30 * 60)
+  FarmUI.RenderPanel()
+  expect_eq(panel.progressText:GetText(), "Faltan 30 min para completar la hora", "a los 30 min")
+  Wait(29 * 60)
+  FarmUI.RenderPanel()
+  expect_eq(Farm.Elapsed(cur), 3540, "tiempo grabado")
+  expect_eq(panel.progressText:GetText(), "Faltan 1 min para completar la hora", "a los 59 min")
+  expect_near(panel.progress.fill, 3540 / 3600, 0.0001, "casi llena")
+  expect(not panel.progress.done, "a los 59 min ya cuenta")
+  Wait(60)
+  FarmUI.RenderPanel()
+  expect_eq(panel.progressText:GetText(), "Faltan 60 min para la siguiente hora", "a los 60 min")
+  expect(panel.progress.done and panel.progress.fill == 0 and not panel.progressFill:IsShown(), "a los 60, la barra vuelve a 0")
+  expect(panel.progressBadge:IsShown() and panel.progressBadge:GetText() == "x1", "«x1» a la derecha: %s", tostring(panel.progressBadge:GetText()))
+  Wait(90 * 60)
+  FarmUI.RenderPanel()
+  expect_eq(panel.progressBadge:GetText(), "x2", "a las 2 h 30: «x2»")
+  expect_eq(panel.progressText:GetText(), "Faltan 30 min para la siguiente hora", "y media hora de la tercera")
+  expect(panel.progressFill:IsShown(), "media barra")
+  -- La lista baja para dejar sitio a la fila; al parar, vuelve arriba
+  local withSession = panel.insetTop
+  Farm.Stop()
+  FarmUI.RenderPanel()
+  expect(not panel.progressText:IsShown() and not panel.progressBg:IsShown() and not panel.progressBadge:IsShown(), "tras parar se ve la barra")
+  expect(panel.insetTop > withSession, "sin sesión la lista no sube")
+  FarmUI.HidePanel()
+end)
+
+test("«Se busca» apagado: ninguna tarjeta ni detalle lo lleva, ni con pocas horas (farm-wanted-off)", function()
+  expect_eq(FarmUI.WANTED_ENABLED, false, "«Se busca» sigue encendido")
+  Prices()
+  local key = ShortFarm({ weekly = false, hours = 0.5 })
+  OpenPage("farm")
+  local card = Card(key)
+  expect(not FarmUI.Wanted(ES.FarmData.Spot(key)) and card.badge == nil and not card.wantedTag:IsShown(), "la tarjeta lleva «Se busca»")
+  card:GetScript("OnClick")(card)
+  expect(not ES:GetMainFrame().pages.farm.detail.badges.wanted:IsShown(), "el detalle lleva «Se busca»")
+  FarmUI.CloseDetail()
+end)
+
+test("tarjeta: «Se busca» con menos de 2 horas; con 2 no; «de la semana» gana; en Mis farmeos nunca (farm-hour-progress)", function()
+  -- (apagado por ahora, farm-wanted-off: aquí se enciende para ver que sigue funcionando al volver)
+  FarmUI.WANTED_ENABLED = true
+  Prices()
+  local key = ShortFarm({ weekly = false, hours = 1.5 })
+  OpenPage("farm")
+  local card = Card(key)
+  expect(card.wantedTag:IsShown(), "1,5 h sin «Se busca»")
+  expect(card.wantedTag.text:GetText():find("Se busca", 1, true), "el texto: %s", card.wantedTag.text:GetText())
+  ResetTooltip()
+  card.wantedTag:GetScript("OnEnter")(card.wantedTag)
+  local tip = table.concat(TOOLTIP, "\n")
+  expect(tip:find("Pocos datos todavía: un farmeo de 60 min aquí ayuda mucho.", 1, true), "tooltip:\n%s", tip)
+  expect(not tip:find("1[,.]5") and not tip:find("hora", 1, true), "el tooltip lleva cifras de horas:\n%s", tip)
+  card.wantedTag:GetScript("OnLeave")(card.wantedTag)
+  -- su clic abre el detalle, como el resto de la tarjeta
+  card.wantedTag:GetScript("OnClick")(card.wantedTag)
+  expect_eq(FarmUI.view.detail, key, "el clic en la etiqueta no abre el detalle")
+  FarmUI.CloseDetail()
+
+  ShortFarm({ weekly = false, hours = 2 })
+  ES:RenderFarm()
+  expect(not Card(key).wantedTag:IsShown(), "2 h con «Se busca»")
+  expect(not FarmUI.Wanted(ES.FarmData.Spot(key)), "Wanted con 2 h")
+
+  ShortFarm({ weekly = true, hours = 1.5 })
+  ES:RenderFarm()
+  expect(FarmUI.Wanted(ES.FarmData.Spot(key)), "Wanted de la semana con 1,5 h")
+  expect(not Card(key).wantedTag:IsShown() and Card(key).weekTag:GetText():find("de la semana", 1, true),
+    "con las dos, no gana «de la semana»")
+
+  -- Mis farmeos: tu sesión en el mismo sitio, sin etiqueta
+  ShortFarm({ weekly = false, hours = 1.5 })
+  Farm.DB().sessions[1] = Fake(1, TANARIS + 1, "skinning", { [LIGHT_LEATHER] = 10 })
+  local page = ES:GetMainFrame().pages.farm
+  page.dash.mine:GetScript("OnClick")(page.dash.mine)
+  local mine = Card(key)
+  expect(mine, "sin tu tarjeta")
+  expect(not mine.wantedTag:IsShown(), "tu tarjeta lleva «Se busca»")
+  for _, spot in ipairs(ES.FarmData.Spots({ source = "own" })) do
+    expect(not FarmUI.WantedTag(spot), "un spot tuyo con «Se busca»: %s", spot.key)
+  end
+  page.dash.spots:GetScript("OnClick")(page.dash.spots)
+  FarmUI.WANTED_ENABLED = false
+end)
+
+test("ayuda «?»: la última línea dice que cada hora completa cuenta (farm-hour-progress, elevate-farm-ui)", function()
+  local lines = FarmUI.HelpLines()
+  expect_eq(lines[#lines], "Cada hora completa cuenta: la barra vuelve a empezar y suma x1, x2…", "última línea")
+  ES:SetLanguage("en")
+  lines = FarmUI.HelpLines()
+  expect_eq(lines[#lines], "Every full hour counts: the bar starts over and adds x1, x2…", "en inglés")
+  ES:SetLanguage("es")
+end)
+
+test("textos de farm-hour-progress: en los 4 idiomas, sin membresía, pagos, días ni web", function()
+  local KEYS = { "Faltan %d min para completar la hora", "Faltan %d min para la siguiente hora", "Se busca",
+    "Pocos datos todavía: un farmeo de 60 min aquí ayuda mucho.", "Cada hora completa cuenta: la barra vuelve a empezar y suma x1, x2…" }
+  local BAD = { "membres", "member", "mitglied", "adhésion", "abonn", "pago", "pay", "zahl", "paie", "€", "web", "http",
+    "www", "%.com", "día", "day", "tag", "jour", "premi", "prize", "reward", "belohn", "récomp",
+    "\208\191\208\190\208\180\208\191\208\184\209\129", "\208\190\208\191\208\187\208\176\209\130", "\208\180\208\189" }
+  for _, key in ipairs(KEYS) do
+    local texts = { es = key }
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
+      texts[lang] = ES.Locales[lang] and ES.Locales[lang][key]
+      expect(texts[lang], "falta «%s» en %s", key, lang)
+    end
+    for lang, text in pairs(texts) do
+      local low = text:lower()
+      for _, bad in ipairs(BAD) do
+        expect(not low:find(bad), "%s: «%s» lleva «%s»", lang, text, bad)
+      end
+      if lang == "ru" then expect(not text:find("·", 1, true), "ru: «·» no está en la fuente rusa: %s", text) end
+    end
+  end
+end)
+
+test("ningún texto de la comunidad, en ningún idioma, habla de membresía, pagos ni la web (farm-hour-progress)", function()
+  local BAD = { "membres", "member", "mitglied", "adhésion", "abonn", "suscrip", "subscri", "pago", "pay", "zahl",
+    "paie", "€", "web", "http", "www", "%.com", "\208\191\208\190\208\180\208\191\208\184\209\129", "\208\190\208\191\208\187\208\176\209\130" }
+  local langs = { "es", "en", "de", "fr", "ru" }
+  -- (farm-more-on-web, Bruno 12-18: el aviso de que faltan sí nombra la web, para que no parezca roto; sin enlace)
+  local WEB_OK = { ["web"] = true }
+  local function Check(lang, text)
+    local low = text:lower()
+    local webLine = low:find("web", 1, true) and (low:find("semana", 1, true) or low:find("week", 1, true) or low:find("woche", 1, true) or low:find("semaine", 1, true))
+    for _, bad in ipairs(BAD) do
+      if not (webLine and WEB_OK[bad]) then expect(not low:find(bad), "%s: «%s» lleva «%s»", lang, text, bad) end
+    end
+  end
+  for _, key in ipairs(FarmUI.COMMUNITY_TEXTS) do
+    for _, lang in ipairs(langs) do
+      Check(lang, lang == "es" and key or (ES.Locales[lang] and ES.Locales[lang][key] or key))
+    end
+  end
+  -- Lo que se ve de verdad: «47 más» y «1 más», en cada idioma
+  for _, lang in ipairs(langs) do
+    ES:SetLanguage(lang)
+    for _, total in ipairs({ 50, 4 }) do
+      Community(3, { total = total })
+      local notes = 0
+      for _, line in ipairs(FarmUI.CommunityLines()) do
+        if line.note then notes = notes + 1 Check(lang, line.title) end
+      end
+      expect_eq(notes, 1, lang .. ": el aviso de los que faltan")
+    end
+  end
+  ES:SetLanguage("es")
+end)
+
+
+test("un spot tuyo que también es de la comunidad: en Mis farmeos, tus runs; en Spots, las de la comunidad (farm-mine-like-spots)", function()
+  Prices()
+  local many = {}
+  for i = 1, 5 do many[i] = RawSample(i, i * 100, i) end
+  local f = WithSamples(many)
+  local key = f.mapID .. ":" .. f.activity
+  Farm.DB().sessions[1] = Fake(1, f.mapID, f.activity, { [LIGHT_LEATHER] = 3 }, 0, 3600)
+  OpenPage("farm")
+  local page = ES:GetMainFrame().pages.farm
+  FarmUI.OpenDetail(key)
+  local d = page.detail
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 5", "Spots de farmeo: las de la comunidad")
+  expect(not d.runDelete:IsShown(), "«Borrar» en una muestra de la comunidad")
+  local m = FarmUI.Detail(key, "mine")
+  expect_eq(m.source, "own", "en Mis farmeos, solo lo tuyo")
+  FarmUI.CloseDetail()
+  page.dash.mine:GetScript("OnClick")(page.dash.mine)
+  FarmUI.OpenDetail(key)
+  expect_eq(d.runTitle:GetText(), "Farmeo 1 de 1", "Mis farmeos: tu run")
+  expect(d.runDelete:IsShown(), "sin «Borrar» en tu run")
+  local text = DetailText()
+  expect(text:find("Media de 1 farmeo", 1, true), "tu media:\n%s", text)
+  expect(not text:find("Tu oro por hora", 1, true), "«Tu oro por hora» repetido con la casilla")
+  FarmUI.CloseDetail()
+  FarmUI.view.mode = "spots"
+end)
+
+---------------------------------------------------------------------------
+-- Dónde matas (farm-run-kill-map): A1 acts.kills, las muestras y el mapa del detalle
+---------------------------------------------------------------------------
+test("dónde matas: una terna por criatura y ventana, en milésimas; sin posición nada; llena, la mitad", function()
+  SetPlayerMap(TANARIS)
+  C_Map.GetPlayerMapPosition = function(m, u) if m == TANARIS and u == "player" then return { GetXY = function() return 0.4123, 0.6 end } end end
+  local cur = Start()
+  Loot({ { LINEN, 1 } })
+  Loot({ { LIGHT_LEATHER, 2 } }, { spell = SKINNING })
+  Loot({ { COPPER_ORE, 3 } }, { spell = MINING, guid = NODE })
+  local a = Act(cur, TANARIS, "mobs")
+  expect_eq(table.concat(a.kills, ","), "412,600,5419", "x, y en milésimas y el npcID")
+  expect_eq(table.concat(Act(cur, TANARIS, "skinning").kills, ","), "412,600,5419", "el desuello también")
+  expect_eq(Act(cur, TANARIS, "mining").kills, nil, "la veta no")
+  -- Botín en área: una terna por criatura, en el mismo sitio
+  LOOT.slots = { { itemID = LINEN, qty = 1, guid = CREATURE }, { itemID = SILK, qty = 1, guid = "Creature-0-1-0-0-5420-0000000003" } }
+  FireEvent("LOOT_READY", true)
+  ChatLoot(LINEN, 1)
+  ChatLoot(SILK, 1)
+  FireEvent("LOOT_CLOSED")
+  expect_eq(#a.kills, 9, "dos ternas más")
+  -- Sin coger nada, ni la muerte; sin posición (cueva), el despojo cuenta y la muerte no
+  Loot({ { LINEN, 1 } }, { take = false })
+  expect_eq(#a.kills, 9, "sin coger nada")
+  Wait(10)
+  C_Map.GetPlayerMapPosition = function() return nil end
+  Loot({ { LINEN, 1 } })
+  expect_eq(a.mobs[5419], 3, "el despojo cuenta")
+  expect_eq(#a.kills, 9, "sin posición no hay muerte")
+  -- Llena: una de cada dos
+  local max = Farm.KILLS_MAX
+  Farm.KILLS_MAX = 4
+  C_Map.GetPlayerMapPosition = function() return { GetXY = function() return 0.9, 0.1 end } end
+  Loot({ { LINEN, 1 } })
+  Farm.KILLS_MAX = max
+  expect_eq(#a.kills / 3, 2, "con 4, la 1 y la 3")
+  expect_eq(a.kills[1], 412, "la primera sigue")
+  -- Se guarda con la sesión (A1)
+  Wait(100)
+  local s = Farm.Stop()
+  expect_eq(#s.segs[1].acts.mobs.kills, 6, "en la sesión guardada")
+end)
+
+test("dónde matas: tus runs y las muestras de A3 llevan sus muertes; las ternas rotas se saltan, como mucho 60", function()
+  local farm = Farm.DB()
+  farm.sessions[1] = Fake(1, TANARIS, "mobs", { [LINEN] = 4 }, 0, 3600)
+  farm.sessions[1].segs[1].acts.mobs.kills = { 100, 200, 5419, 300, 400, 5420 }
+  farm.sessions[2] = Fake(2, TANARIS, "mobs", { [LINEN] = 2 }, 0, 3600)
+  local runs = Farm.SpotRuns(TANARIS, "mobs")
+  expect_eq(#runs.samples, 2, "dos runs")
+  expect_eq(table.concat(runs.samples[2].kills, ","), "100,200,5419,300,400,5420", "la 1, con las suyas")
+  expect_eq(runs.samples[1].kills, nil, "la 2, sin")
+  local kills = { 1, 2, 3, -1, 5, 6, 1001, 1, 2, 4.5, 1, 2, 7, 8, 0, "x", 1, 2, 9, 9, 9 }
+  local s = ES.FarmData.Sample({ day = 0, level = 50, seconds = 3600, moneyPerHour = 1, items = {}, kills = kills })
+  expect_eq(table.concat(s.kills, ","), "1,2,3,9,9,9", "solo las ternas buenas")
+  local many = {}
+  for i = 1, 100 do many[#many + 1], many[#many + 2], many[#many + 3] = i, i, 1 end
+  s = ES.FarmData.Sample({ day = 0, level = 50, seconds = 3600, moneyPerHour = 1, items = {}, kills = many })
+  expect_eq(#s.kills / 3, 60, "como mucho 60")
+  expect_eq(ES.FarmData.Sample({ day = 0, level = 50, seconds = 3600, moneyPerHour = 1, items = {}, kills = "x" }).kills, nil, "rota: sin")
+end)
+
+test("detalle: el mapa enseña las muertes del farmeo del visor y cambia con él; sin muertes, los sitios y la nota", function()
+  Prices()
+  Spawns()
+  MapArt()
+  ES.Data.FarmSpawns[TANARIS].npc[777] = { "Sand Skitterer", 40, 41, { 0.7, 0.7 } }
+  SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+  local farm = Farm.DB()
+  farm.sessions[1] = Looted(1, TANARIS, "mobs", { [LINEN] = 8 }, 10)
+  farm.sessions[1].segs[1].acts.mobs.mobs = { [BASILISK] = 2 }
+  farm.sessions[1].segs[1].acts.mobs.kills = { 100, 200, BASILISK, 150, 250, BASILISK }
+  farm.sessions[2] = Looted(2, TANARIS, "mobs", { [LINEN] = 4 }, 10)
+  farm.sessions[2].segs[1].acts.mobs.mobs = { [BASILISK] = 1, [777] = 1 }
+  farm.sessions[2].segs[1].acts.mobs.kills = { 800, 700, BASILISK, 810, 710, 777 }
+  farm.sessions[3] = Looted(3, TANARIS, "mobs", { [LINEN] = 1 }, 10)
+  farm.sessions[3].segs[1].acts.mobs.mobs = { [BASILISK] = 3 }
+  ES.db.farmPaths = { fake1 = { [TANARIS] = { 0.1, 0.1, 0.2, 0.2 } }, fake2 = { [TANARIS] = { 0.8, 0.8, 0.9, 0.9 } } }
+  FarmUI.OpenDetail(TANARIS .. ":mobs")
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  -- Farmeo 1 (el de más oro): sus dos muertes del basilisco, no su sitio de aparición (0.4, 0.6)
+  FarmUI.RunIndex(1)
+  expect_eq(d.pinsShown, 2, "dos muertes")
+  expect_near(d.pins[1].x, 0.1, 0.0001, "la primera, en su sitio")
+  expect_near(d.pins[2].y, 0.25, 0.0001, "la segunda, en el suyo")
+  expect_eq(d.pins[1].mob.name, "Glasshide Basilisk", "del basilisco")
+  expect(d.mapNote:GetText():find("dónde se mató cada bicho en este farmeo", 1, true), "nota: %s", d.mapNote:GetText())
+  expect_eq(#d.model.paths, 1, "solo el recorrido de esa sesión")
+  expect_eq(d.model.paths[1].points[1], 0.1, "el suyo")
+  -- El Sand Skitterer no lo mató en este farmeo: en la lista, sin puntos y lo dice
+  local skitter
+  for _, m in ipairs(d.model.mobs) do if m.id == 777 then skitter = m end end
+  expect(skitter and skitter.notInRun and #skitter.points == 0, "el Sand Skitterer, fuera de este farmeo")
+  -- Farmeo 2: las suyas (una de cada bicho), de colores distintos
+  FarmUI.RunIndex(2)
+  expect_eq(d.pinsShown, 2, "dos muertes")
+  local seen = {}
+  for i = 1, d.pinsShown do seen[d.pins[i].mob.id] = d.pins[i].x end
+  expect_near(seen[BASILISK], 0.8, 0.0001, "el basilisco del 2")
+  expect_near(seen[777], 0.81, 0.0001, "el Sand Skitterer del 2")
+  expect(d.pins[1].mob.color ~= d.pins[2].mob.color, "cada bicho, su color")
+  expect_eq(d.model.paths[1].points[1], 0.8, "el recorrido del 2")
+  -- Farmeo 3 (de antes): los sitios de aparición y la nota
+  FarmUI.RunIndex(3)
+  expect_eq(d.pinsShown, 2, "el sitio del basilisco y el del Sand Skitterer")
+  expect(d.mapNote:GetText():find("de antes de guardar dónde matas", 1, true), "nota: %s", d.mapNote:GetText())
+  expect_eq(#d.model.paths, 0, "sin recorrido guardado de esa sesión")
+  FarmUI.CloseDetail()
+end)
+test("detalle: se abre siempre arriba del todo; al volver, las tarjetas siguen donde estaban (Bruno 12-18)", function()
+  Prices()
+  Spawns()
+  SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "mining", { [COPPER_ORE] = 5 }, 5)
+  Farm.DB().sessions[2] = Looted(2, TANARIS, "mobs", { [LINEN] = 5 }, 5)
+  OpenPage("farm")
+  local scroll = ES:GetMainFrame().pages.farm.listScroll
+  expect(scroll, "sin la barra de la página")
+  -- En las tarjetas, bajado un poco: el detalle sale arriba
+  scroll:SetVerticalScroll(120)
+  FarmUI.OpenDetail(TANARIS .. ":mining")
+  expect_eq(scroll:GetVerticalScroll(), 0, "el detalle, arriba")
+  -- Bajas en el detalle y vuelves: las tarjetas donde estaban
+  scroll:SetVerticalScroll(300)
+  FarmUI.CloseDetail()
+  expect_eq(scroll:GetVerticalScroll(), 120, "las tarjetas, donde estaban")
+  -- Otro detalle: arriba, no por donde ibas en el anterior
+  FarmUI.OpenDetail(TANARIS .. ":mining")
+  scroll:SetVerticalScroll(300)
+  FarmUI.OpenDetail(TANARIS .. ":mobs")
+  expect_eq(scroll:GetVerticalScroll(), 0, "el otro detalle, arriba")
+  -- Cambiar de farmeo en el visor no sube la página
+  scroll:SetVerticalScroll(200)
+  FarmUI.RunIndex(1)
+  expect_eq(scroll:GetVerticalScroll(), 200, "el visor no mueve la página")
+  FarmUI.CloseDetail()
+  expect_eq(scroll:GetVerticalScroll(), 120, "y al volver, las tarjetas donde estaban")
+end)
+test("farmeo de antes: una zona aproximada, los sitios más cercanos al más denso (Bruno 12-18)", function()
+  local FD = ES.FarmData
+  -- Un grupo de 5 al sur (0.5, 0.9) y 3 sueltos por el mapa
+  local pts = { { x = 0.1, y = 0.1 }, { x = 0.5, y = 0.9 }, { x = 0.52, y = 0.9 }, { x = 0.9, y = 0.2 },
+    { x = 0.5, y = 0.92 }, { x = 0.48, y = 0.88 }, { x = 0.51, y = 0.91 }, { x = 0.3, y = 0.5 } }
+  expect_eq(table.concat(FD.ApproxPick(pts, 5), ","), "2,3,5,6,7", "los cinco del sur")
+  expect_eq(#FD.ApproxPick(pts, 20), 8, "con menos sitios que muertes, todos")
+  expect_eq(FD.ApproxCount(3600, 20), 20, "1 h a 20/h")
+  expect_eq(FD.ApproxCount(600, 20), FD.APPROX_MIN, "como poco 6")
+  expect_eq(FD.ApproxCount(36000, nil), FD.APPROX_MAX, "como mucho 60; sin despojos/h, 30/h")
+  -- En el detalle: un farmeo sin muertes pinta solo esa zona y lo dice
+  Prices()
+  Spawns()
+  MapArt()
+  local flat = {}
+  for _, p in ipairs(pts) do flat[#flat + 1], flat[#flat + 2] = p.x, p.y end
+  ES.Data.FarmSpawns[TANARIS].npc[BASILISK][4] = flat
+  SetMapInfo(TANARIS, "Tanaris", 3, 1414)
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "mobs", { [LINEN] = 8 }, 5, 900)
+  Farm.DB().sessions[1].segs[1].acts.mobs.mobs = { [BASILISK] = 5 }
+  FarmUI.OpenDetail(TANARIS .. ":mobs")
+  OpenPage("farm")
+  local d = ES:GetMainFrame().pages.farm.detail
+  expect_eq(d.pinsShown, 6, "15 min a 20 despojos/h = 5, como poco 6")
+  for i = 1, d.pinsShown do expect(d.pins[i].y > 0.4 or d.pins[i].x == 0.3, "pin %d lejos de la zona: %s, %s", i, d.pins[i].x, d.pins[i].y) end
+  expect(d.mapNote:GetText():find("Zona aproximada", 1, true), "nota: %s", d.mapNote:GetText())
+  FarmUI.CloseDetail()
+end)
+-- farm-kill-counts (Bruno 12-18): los bichos matados, en total y por hora, en todo el farmeo
+test("bichos matados: panel de sesión, cifras de la ficha y línea de cada farmeo (farm-kill-counts)", function()
+  -- Lo que cuenta: los cadáveres de `mobs` (sin `mobs`, sus despojos); despellejar no suma otra vez
+  expect_eq(Farm.KillCount("mobs", { loots = 7, mobs = { [1] = 3, [2] = 2 } }), 5, "la suma de mobs")
+  expect_eq(Farm.KillCount("mobs", { loots = 7 }), 7, "sesión de antes: sus despojos")
+  expect_eq(Farm.KillCount("skinning", { loots = 7, mobs = { [1] = 7 } }), 0, "despellejar no es otra muerte")
+  expect_eq(FarmUI.KillsText(12, 1800), "12 bichos (24/h)", "total y por hora")
+  expect_eq(FarmUI.KillsText(3, 30), "3 bichos", "sin minuto, solo el total")
+  expect_eq(FarmUI.KillsText(0, 1800), nil, "sin bichos, nada")
+  for _, lang in ipairs({ "en", "de", "fr", "ru" }) do
+    for _, k in ipairs({ "Bichos por hora", "Tus bichos", "%d bichos", "%d bichos (%d/h)" }) do
+      expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang)
+    end
+  end
+  -- Panel: a la derecha del oro por hora
+  ITEM_INFO[LINEN] = { name = "Linen Cloth", sell = 20 }
+  local cur = Start()
+  FarmUI.ShowPanel()
+  local p = FarmUI.Panel()
+  Wait(1800)
+  Loot({ { LINEN, 1 } })
+  Wait(10)
+  Loot({ { LIGHT_LEATHER, 1 } }, { spell = SKINNING })
+  Wait(10)
+  Loot({ { LINEN, 1 } })
+  FarmUI.RenderPanel()
+  expect_eq(Farm.SessionKills(cur), 2, "dos bichos (el desuello no suma)")
+  expect(p.stats.kills.value:IsShown() and p.stats.kills.value:GetText():find("^2 "), "panel: %s", p.stats.kills.value:GetText())
+  Farm.Stop()
+  FarmUI.RenderPanel()
+  expect(not p.stats.kills.value:IsShown(), "sin sesión no se ve")
+  FarmUI.HidePanel()
+  -- Ficha y visor: «Bichos por hora» en vez de «Despojos por hora», tu total y los de cada farmeo
+  Farm.DB().sessions = {}
+  Prices()
+  Spawns()
+  Farm.DB().sessions[1] = Looted(1, TANARIS, "mobs", { [LINEN] = 8 }, 6, 1800)
+  Farm.DB().sessions[1].segs[1].acts.mobs.mobs = { [BASILISK] = 6 }
+  Farm.DB().sessions[2] = Looted(2, TANARIS, "mobs", { [LINEN] = 4 }, 4, 3600)
+  local m = FarmUI.Detail(TANARIS .. ":mobs", "mine")
+  local labels = {}
+  for _, r in ipairs(FarmUI.FigureRows(m)) do labels[r[1]] = r[2] end
+  expect_eq(labels["Despojos por hora"], nil, "sin la cifra repetida")
+  expect_eq(labels["Bichos por hora"], "7", "10 bichos en 1,5 h")
+  expect_eq(labels["Tus bichos"], "10", "tu total")
+  local runs = Farm.SpotRuns(TANARIS, "mobs")
+  expect_eq(runs.samples[1].killed, 4, "la más nueva, sin mobs: sus despojos")
+  expect_eq(runs.samples[2].killed, 6, "la otra")
+  local rows = ES.FarmData.Runs(runs).rows
+  local line = ""
+  for _, r in ipairs(rows) do line = line .. FarmUI.RunInfo(r) .. "\n" end
+  expect(line:find("4 bichos (4/h)", 1, true) and line:find("6 bichos (12/h)", 1, true), "líneas: %s", line)
+  -- Los de la comunidad: el campo `killed` de A3, opcional; roto, fuera
+  expect_eq(ES.FarmData.Sample({ day = 1, level = 60, seconds = 3600, moneyPerHour = 1, killed = 40 }).killed, 40, "killed")
+  for _, bad in ipairs({ -1, 1.5, "x" }) do
+    expect_eq(ES.FarmData.Sample({ day = 1, level = 60, seconds = 3600, moneyPerHour = 1, killed = bad }).killed, nil, "roto: " .. tostring(bad))
+  end
+  -- Un spot de despellejar sigue con «Despojos por hora»
+  Farm.DB().sessions[3] = Looted(3, TANARIS, "skinning", { [LIGHT_LEATHER] = 8 }, 6, 1800)
+  labels = {}
+  for _, r in ipairs(FarmUI.FigureRows(FarmUI.Detail(TANARIS .. ":skinning", "mine"))) do labels[r[1]] = r[2] end
+  expect(labels["Despojos por hora"] and not labels["Bichos por hora"] and not labels["Tus bichos"], "despellejar: despojos")
+end)
+-- farm-dungeon-resets (Bruno 12-18): reinicios y límite de 5 instancias por hora, solo dentro de una mazmorra
+test("mazmorra: reinicios y límite de instancias en el panel, solo dentro (farm-dungeon-resets)", function()
+  INSTANCE_RESET_SUCCESS = "%s has been reset."
+  ES.db.dungeonLock = nil
+  -- Fuera de una mazmorra, nada
+  local cur = Farm.Start()
+  FarmUI.ShowPanel()
+  local p = FarmUI.Panel()
+  FarmUI.RenderPanel()
+  expect_eq(Farm.DungeonStatus(), nil, "fuera, sin estado")
+  expect(not p.dungeon:IsShown(), "fuera se ve la línea de la mazmorra")
+  local outsideInset = p.insetTop
+  -- Dentro: una entrada (instancia nueva)
+  EnterZF()
+  FarmUI.RenderPanel()
+  local st = Farm.DungeonStatus()
+  expect(st and st.used == 1 and st.resets == 0 and st.freeIn == nil, "primera entrada: %s", st and st.used)
+  expect(p.dungeon:IsShown() and p.dungeon:GetText():find("Reinicios 0", 1, true) and p.dungeon:GetText():find("Instancias 1/5", 1, true),
+    "línea: %s", tostring(p.dungeon:GetText()))
+  expect(p.insetTop < outsideInset, "la lista no baja para hacer sitio")
+  -- Salir y volver sin reiniciar: la misma instancia, no cuenta
+  Wait(60) LeaveZF() Wait(30) EnterZF()
+  expect_eq(Farm.DungeonStatus().used, 1, "volver sin reiniciar no gasta otra")
+  -- Reiniciar (mensaje del juego) y volver: otra instancia y un reinicio; otro mensaje del chat no cuenta
+  LeaveZF()
+  FireEvent("CHAT_MSG_SYSTEM", "Zul'Farrak has been reset.")
+  FireEvent("CHAT_MSG_SYSTEM", "Bruno has come online.")
+  EnterZF()
+  st = Farm.DungeonStatus()
+  expect(st.used == 2 and st.resets == 1, "tras reiniciar: %d entradas, %d reinicios", st.used, st.resets)
+  -- Con el límite lleno, cuánto falta para la primera
+  for _ = 1, 3 do
+    Wait(60) LeaveZF()
+    FireEvent("CHAT_MSG_SYSTEM", "Zul'Farrak has been reset.")
+    EnterZF()
+  end
+  FarmUI.RenderPanel()
+  st = Farm.DungeonStatus()
+  expect(st.used == 5 and st.resets == 4 and st.freeIn and st.freeIn > 0 and st.freeIn < 3600, "límite: %d, libre en %s", st.used, tostring(st.freeIn))
+  expect(p.dungeon:GetText():find("Instancias 5/5", 1, true) and p.dungeon:GetText():find("libre en", 1, true), "línea: %s", p.dungeon:GetText())
+  -- Pasada la hora, sale la primera
+  Wait(3600)
+  expect(Farm.DungeonStatus().used < 5, "pasada la hora sigue lleno")
+  -- Al salir, la línea se va y la lista sube
+  LeaveZF()
+  FarmUI.RenderPanel()
+  expect(not p.dungeon:IsShown() and p.insetTop == outsideInset, "fuera sigue la línea")
+  for _, k in ipairs({ "Reinicios %d", "Instancias %d/%d", "libre en %s" }) do
+    for _, lang in ipairs({ "en", "de", "fr", "ru" }) do expect(ES.Locales[lang][k], "falta «%s» en %s", k, lang) end
+  end
+  Farm.Stop()
+  FarmUI.HidePanel()
+  IN_INSTANCE, INSTANCE = false, nil
 end)

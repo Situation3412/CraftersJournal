@@ -17,7 +17,7 @@ local Earn = {}
 ES.Earn = Earn
 
 local MIN_PROFIT = 5         -- cobre por fabricación como mínimo
-local MIN_MARGIN = 0.10      -- y al menos un 10% sobre el coste
+local MIN_MARGIN = 0.05      -- y al menos un 5% sobre el coste (Bruno 16-12: el 10% dejaba fuera lo de poco margen que se vende rápido)
 local AH_SHARE = 0.3         -- no anunciar más del 30% de lo que ya hay a la venta
 local MAX_BATCH = 10
 local TEST_BATCH = 3
@@ -29,15 +29,25 @@ local WATCH_WEIGHT = 0.5     -- "ojo" puntúa la mitad
 local OLD_SCAN = 12 * 3600   -- más viejo que esto: avisar
 
 Earn.OLD_SCAN = OLD_SCAN
+-- Escaneo de más de esto (min): la fila del lote avisa de que al anunciar se comprueba el
+-- precio en la AH (Discord: precios de hace 40 min al anunciar)
+Earn.STALE_POST_MIN = 30
 
 -- Beneficio mínimo de una línea (lo que dejan todas sus fabricaciones juntas, no
 -- cada una): por debajo no compensa el viaje a la AH. Lo elige el jugador en la
 -- cabecera (ES.db.earnMinProfit); por defecto, 10 platas
 Earn.MIN_LINE_STEPS = { 0, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 200000 } -- 0, 10s, 25s, 50s, 1g, 2g50s, 5g, 10g, 20g
 Earn.DEFAULT_MIN_LINE = 1000
+Earn.SMALL_CAP = 100000 -- (tope por debajo de 10g: suelo de 1s por receta)
+Earn.SMALL_MIN_LINE = 100
+Earn.POOR_GOLD = 1000000 -- (con menos de 100g encima, botones 1 · 5 · 10 · 25)
 function Earn.MinLineProfit()
   local v = ES.db and ES.db.earnMinProfit
-  return type(v) == "number" and v >= 0 and v or Earn.DEFAULT_MIN_LINE
+  if type(v) == "number" and v >= 0 then return v end
+  -- Con un tope pequeño, quien busca platas (Bruno 16-12): 1s por receta; manda el %
+  local cap = Earn.Budget and Earn.Budget()
+  if cap and cap < Earn.SMALL_CAP then return Earn.SMALL_MIN_LINE end
+  return Earn.DEFAULT_MIN_LINE
 end
 
 -- Siguiente (o anterior, dir = -1) escalón del mínimo
@@ -77,8 +87,11 @@ end
 -- materiales baratos para vender (lo que llevas no se invierte: solo tiene el de oro).
 -- Ese porcentaje es también el margen de cada fabricación (MIN_MARGIN, que si no es un
 -- 10% fijo): con un 5% salen las que dejan un 5%
-Earn.MIN_PCT_STEPS = { 0, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200 }
-Earn.DEFAULT_MIN_PCT = 10
+-- (hasta un 50%, Bruno 16-12: con sus recetas el lote deja ~20% y por encima del 50% casi
+-- no queda nada; escalones finos donde se usa, entre el 5 y el 30%)
+Earn.MIN_PCT_STEPS = { 0, 3, 5, 8, 10, 12, 15, 20, 25, 30, 40, 50 }
+Earn.MAX_MIN_PCT = 50
+Earn.DEFAULT_MIN_PCT = 5
 function Earn.MinMode()
   return ES.db and ES.db.earnMinMode == "pct" and "pct" or "flat"
 end
@@ -91,7 +104,8 @@ function Earn.SetMinMode(mode)
 end
 function Earn.MinPct()
   local v = ES.db and ES.db.earnMinPct
-  return type(v) == "number" and v >= 0 and v or Earn.DEFAULT_MIN_PCT
+  if type(v) ~= "number" or v < 0 then return Earn.DEFAULT_MIN_PCT end
+  return math.min(v, Earn.MAX_MIN_PCT) -- (uno guardado de antes, de 75 a 200%: el 50%)
 end
 function Earn.MinPctStep()
   local i = 1
@@ -228,6 +242,22 @@ local function Batch(idea, e)
   return math.max(1, n), why
 end
 Earn.Batch = Batch -- (pruebas)
+
+---------------------------------------------------------------------------
+-- Tope de lo que inviertes en el lote (Bruno 16-12: «quiero decir: voy a invertir 50g»).
+-- Se escribe en oro con un clic en «Invertir como mucho» (EarnUI); ES.db.earnInvestCap, en cobre; sin
+-- él, sin tope. Con tope, el lote se llena primero con lo que más deja por cada oro que
+-- inviertes y la última receta que no cabe entera se recorta (Earn.FitBudget)
+---------------------------------------------------------------------------
+function Earn.Budget()
+  local v = ES.db and tonumber(ES.db.earnInvestCap)
+  return v and v > 0 and v or nil
+end
+function Earn.SetBudget(copper)
+  copper = tonumber(copper)
+  ES.db.earnInvestCap = copper and copper >= 1 and math.floor(copper) or nil
+  Earn:Clear(true) -- (solo las ideas)
+end
 
 ---------------------------------------------------------------------------
 -- Cantidad elegida por ti en una línea del lote (botones − y + de la fila): manda
@@ -373,6 +403,7 @@ function Earn.CostIdea(idea)
   idea.invest = cost or e.cost * n
   idea.profit = idea.sale * n - idea.invest
   Earn.LotValue(idea)
+  Earn.Range(idea)
   idea.reagents, idea.extra = reagents or e.reagents, extra or {}
   -- Lo que de verdad se compra: también los materiales de lo que fabricas tú por el
   -- camino (Bolt of Mageweave -> su Mageweave Cloth), no solo los de la receta
@@ -389,6 +420,19 @@ function Earn.LotValue(idea)
   local made, cost = idea.made or 0, idea.e.cost or 0
   idea.lotProfit = (idea.profit or 0) + made * ((idea.sale or 0) - cost)
   idea.lotInvest = (idea.invest or 0) + made * cost
+end
+
+-- Rango del beneficio de una línea de la AH (D3): lotProfit es el prudente (precio de 24
+-- h); lotProfitNow, al precio de ahora. «Margen
+-- fino» (idea.thin): con el precio un 10% más bajo, la línea no llega al mínimo de la
+-- cabecera (o pierde): un pequeño undercut se come el beneficio
+function Earn.Range(idea)
+  idea.lotProfitNow, idea.thin = nil, nil
+  if not (idea.saleNow and idea.sale90) then return end
+  local units = (idea.crafts or 0) + (idea.made or 0)
+  if units <= 0 then return end
+  idea.lotProfitNow = idea.lotProfit + (idea.saleNow - idea.sale) * units
+  idea.thin = idea.lotProfit + (idea.sale90 - idea.sale) * units < math.max(Earn.MinLineProfit(), 1) or nil
 end
 
 -- Lo que deja una línea del lote: el beneficio del lote entero (lo que fabricas más lo
@@ -423,18 +467,186 @@ local cache
 -- `keepMarket`: solo las ideas (bolsas, cantidades); sin él, todo (aprendes una receta,
 -- escaneo nuevo...)
 local marketMemo = {}
--- Horas de las subastas con las que se descuenta el depósito: las del lote (el asistente
--- anuncia a ES.Assistant.BatchHours(), 2 h por defecto). Antes eran siempre 24 h: el
--- depósito salía 12 veces el que pagas y el beneficio de lo que vale mucho en el
--- vendedor (Turtle Scale Helm, 77s 80c: 46s 68c de depósito por casco) salía bajo
+-- Horas de las subastas con las que se descuenta el depósito: 24 h. El lote se vende de
+-- una sola forma (openspec realistic-earn-sale-price): anunciar al precio al que se suele
+-- vender en un día y esperar, sin perseguir a la más barata (Discord: 17g proyectados que
+-- se quedaron en menos de 5g a base de undercuts). Las mismas a las que anuncia el
+-- asistente del lote (ES.Assistant.BatchHours). Turtle Scale Helm, 77s 80c en el vendedor:
+-- 46s 68c de depósito por casco a 24 h; por eso se cuenta
+Earn.WAIT_HOURS = 24
 function Earn.DepositHours()
-  local A = ES.Assistant
-  return A and A.BatchHours and A.BatchHours() or 24
+  return Earn.WAIT_HOURS
+end
+
+-- Precio al que anunciar (por unidad) con el mínimo de ahora `currentMin`: el de 24 h
+-- (Market:P24). Devuelve el precio, el de «ahora» (igual que la más barata, o el
+-- realista si está inflado: Market.ListPrice) y el P24
+function Earn.ListPriceFor(itemID, currentMin, fair)
+  if not currentMin then return nil end
+  fair = fair or ES.Market:FairPrice(itemID, currentMin)
+  local now = ES.Market.ListPrice(fair) or math.max(1, math.floor(currentMin))
+  local p24 = ES.Market:P24(itemID, currentMin)
+  return p24 and math.min(p24.price, now) or now, now, p24
+end
+
+-- Lo que deja vender en la AH una receta de Planner:RecipeMarket (`e`) al precio de 24 h:
+-- { list (precio al que anunciar), now (al precio de ahora), source ("tsm",
+-- "history", "none"), cut (recortado al habitual), low / high / low90 (neto por unidad:
+-- prudente, al precio de ahora y con el precio un 10% más bajo), sellWhere, profit (por
+-- fabricación, con el prudente) }, o nil si no se vende en la AH. Si lo prudente no
+-- llega a lo del vendedor, al vendedor
+function Earn.Pricing(e)
+  if e.sellWhere ~= "ah" or not e.ahMin then return nil end
+  local list, now, p24 = Earn.ListPriceFor(e.itemID, e.ahMin, e.fair)
+  local cut, deposit = e.cut or 0.05, e.deposit or 0
+  local function Net(x) return x * (1 - cut) - deposit end
+  local p = { list = list, now = now, source = p24 and p24.source or "none", cut = p24 and p24.cut or nil,
+    usual = p24 and p24.usual, low = Net(list), high = Net(now), low90 = Net(list * 0.9) }
+  p.sellWhere = p.low > (e.vendor or 0) and "ah" or "vendor"
+  p.profit = math.max(p.low, e.vendor or 0) * (e.qty or 1) - (e.cost or 0)
+  return p
+end
+
+-- ¿Aguanta? (openspec earn-hold-up-and-hierarchy, D1). Una receta de la AH entra en el
+-- lote solo si también da beneficio con los precios habituales (la mediana de los
+-- mínimos de cada uno de tus últimos días de escaneo, Market:ReferencePrice): el producto
+-- vendido a la suya y cada material que se compra entero en la AH a la suya. Con la
+-- mediana del producto, el precio de venta ya no podía pasar de lo habitual (P24); lo
+-- que nadie miraba eran los materiales: uno muy por debajo de lo de siempre (una subasta
+-- suelta, la Strider Meat a 21c de Discord) hacía rentable una receta por un precio de un
+-- momento que puede no estar al ir a comprar. Sin mediana del producto (escaneo de un
+-- solo día), como antes: true. Los materiales sin mediana, al precio de ahora
+function Earn.HoldsUp(e)
+  if not (e and e.itemID and e.cost) then return true end
+  local M = ES.Market
+  local ref = M:ReferencePrice(e.itemID)
+  if not ref or ref <= 0 then return true end
+  local cost = 0
+  for _, rg in ipairs(e.reagents or {}) do
+    local c = rg.cost or 0
+    local kinds = rg.kinds or {}
+    local onlyAH = kinds.ah and true or false
+    for k in pairs(kinds) do if k ~= "ah" then onlyAH = false end end
+    if onlyAH and (rg.qty or 0) > 0 then
+      local r = M:ReferencePrice(rg.item)
+      if r and r > 0 then c = r * rg.qty end
+    end
+    cost = cost + c
+  end
+  local sale = (ref * (1 - (e.cut or 0.05)) - (e.deposit or 0)) * (e.qty or 1)
+  return sale - cost >= math.max(MIN_PROFIT, cost * Earn.Margin())
+end
+
+-- Paga hasta (D2): el precio por unidad más alto de un material de la AH (`b`: per por
+-- fabricación, unit) con el que la línea (`idea`, `crafts` fabricaciones) sigue llegando
+-- al mínimo, con los demás materiales a su precio. Nunca por debajo del de ahora
+function Earn.PayUpTo(idea, crafts, b)
+  local per = tonumber(b and b.per) or 0
+  if per <= 0 then return nil end
+  crafts = math.max(1, crafts or idea.crafts or 1)
+  local sale = idea.sale or 0
+  local cost = (idea.invest or 0) / crafts
+  local need = math.max(MIN_PROFIT, Earn.MinLineProfit() / math.max(1, crafts + (idea.made or 0)))
+  local cMax = math.min(sale / (1 + Earn.Margin()), sale - need)
+  local unit = tonumber(b.unit) or 0
+  return math.max(math.floor(unit + 0.5), math.floor(unit + (cMax - cost) / per))
 end
 ES.MemPart("Ganar dinero: ideas y costes por profesión", function() return { cache, marketMemo } end)
 function Earn:Clear(keepMarket)
   cache = nil
   if not keepMarket then marketMemo = {} end
+end
+
+-- Estaciones de campamento que se fabrican o se compran (foco -> objeto que la pone):
+-- Ganar dinero cuenta lo que cuesta una en el lote que la usa (openspec
+-- earn-camp-stations, Bruno 15-12: «si gano 50s por frasco y la estación cuesta 1g, con
+-- 2 frascos vendidos ya la he pagado»)
+Earn.STATION_ITEMS = {
+  [663] = 279990, -- Alchemy Laboratory
+  [2248] = 279970, -- Fermenter
+  [2249] = 279941, -- Tanning Rack
+  [2250] = 279943, -- Spinning Wheel
+  [2257] = 279982, -- Iron Oven
+  [2261] = 279955, -- Master Forge
+  [2264] = 279945, -- Sewing Machine
+  [2265] = 279959, -- Loom
+  [2266] = 279987, -- Arcane Forge
+  [2267] = 279989, -- Anarchist's Workbench
+}
+-- El objeto de la estación de campamento que pide la receta, o nil (sin estación, de sitio
+-- fijo o sin objeto conocido)
+function Earn.StationItem(r, id)
+  local D = ES.Data
+  local focus = D.StationRecipes and D.StationRecipes[id] or r and r.station
+  local f = focus and D.StationFoci and D.StationFoci[focus]
+  if not (f and f[1] == "camp") then return nil end
+  return Earn.STATION_ITEMS[focus]
+end
+
+-- Lo que cuesta tener la estación para el lote: nada si ya llevas una; si no, lo más
+-- barato entre comprarla en la AH y fabricarla (si sabes su receta) con los materiales
+-- de la AH. nil si no se sabe
+function Earn.StationCost(item)
+  if not item then return nil end
+  if ES:ItemCount(item) > 0 then return 0 end
+  local scan = ES:CurrentScan()
+  local items = scan and type(scan.items) == "table" and scan.items or {}
+  local best = items[item] and items[item].minUnit or nil
+  for _, prof in ipairs(ES.PROFESSIONS or {}) do
+    local data = ES.Data[prof.key]
+    for rid, r in pairs(data and data.recipes or {}) do
+      if r.out and r.out[1] == item and ES:IsRecipeKnown(rid) then
+        local c = 0
+        for _, rg in ipairs(r.r or {}) do
+          local x = items[rg[1]]
+          local v = x and x.minUnit or ES.Data.VendorPrices and ES.Data.VendorPrices[rg[1]]
+          if not v then c = nil break end
+          c = c + v * rg[2]
+        end
+        if c and (not best or c < best) then best = c end
+      end
+    end
+  end
+  return best and math.floor(best + 0.5) or nil
+end
+
+-- Receta con estación que Ganar dinero sí propone: sabida y de objeto azul o épico, o
+-- sabida y de una estación de campamento que se puede tener (se cuenta su coste)
+local function KeepStation(r, id)
+  if not ES:IsRecipeKnown(id) then return false end
+  return (r.oq or 1) >= 3 or Earn.StationItem(r, id) ~= nil
+end
+Earn.KeepStation = KeepStation
+
+-- En el lote, la primera línea que pide una estación de campamento paga una (las demás
+-- del mismo lote la usan): se suma a lo que invierte y se resta de lo que deja.
+-- `charged`: estaciones ya pagadas en este lote. Devuelve el objeto si la ha pagado
+function Earn.ChargeStation(idea, charged)
+  idea.stationItem, idea.stationCost = nil, nil
+  local e = idea.e
+  local item = e and e.recipe and Earn.StationItem(e.recipe, e.id)
+  if not item or charged[item] or (idea.crafts or 0) <= 0 then return nil end
+  local cost = Earn.StationCost(item)
+  if not cost or cost <= 0 then return nil end
+  idea.stationItem, idea.stationCost = item, cost
+  idea.invest = (idea.invest or 0) + cost
+  idea.profit = (idea.profit or 0) - cost
+  idea.lotInvest = (idea.lotInvest or 0) + cost
+  idea.lotProfit = (idea.lotProfit or 0) - cost
+  return item
+end
+
+-- Nombre de la estación que pide la receta (el del objeto que la pone, traducido, si
+-- se sabe; si no, el de Data/Stations.lua cuando es seguro), o nil
+function Earn.StationName(r, id)
+  local D = ES.Data or {}
+  local focus = D.StationRecipes and D.StationRecipes[id] or r and r.station
+  if not focus then return nil end
+  local st = D.Stations and D.Stations[focus]
+  local name = st and st.item and GetItemInfo(st.item)
+  if name then return name end
+  local f = D.StationFoci and D.StationFoci[focus]
+  return f and f[2] and not f[2]:find("?", 1, true) and f[2] or nil
 end
 
 local function RecipeMarketFor(profKey, data, scan)
@@ -460,6 +672,11 @@ local function RecipeMarketFor(profKey, data, scan)
     -- Ni las que piden una estación de campamento o de un sitio fijo (Fermenter, Moonwell...):
     -- como las rutas (openspec route-crafting-stations)
     noStations = true,
+    -- …salvo las azules y épicas que ya sabes (Master Forge, Sewing Machine, Black Anvil):
+    -- quien las sabe suele tener la estación a mano, y sin ellas Ganar dinero se quedó sin
+    -- casi ninguna épica en 0.78.0 (seguidor: «ya no me ofrece recetas azules ni épicas»;
+    -- openspec earn-known-station-recipes). El tooltip dice qué estación piden
+    keepStation = KeepStation,
   })
   -- (si faltaba algún precio de vendedor, se guarda igual y se tira cuando el juego
   -- mande objetos: abajo. Sin guardar, un objeto que no llegue nunca la dejaba sin caché)
@@ -524,6 +741,8 @@ function Earn.Shopping(ideas)
     n.total = n.total + cost
   end
   for _, idea in ipairs(ideas) do
+    -- (la estación de campamento que paga esta línea: Earn.ChargeStation)
+    if idea.stationItem and (idea.stationCost or 0) > 0 then Need(idea.stationItem, "ah", 1, idea.stationCost) end
     if idea.actions then
       -- Las compras (AH y vendedor) de todas sus fabricaciones, también las de los
       -- materiales que fabricas tú (un Bolt of Mageweave se compra como Mageweave Cloth)
@@ -603,12 +822,134 @@ end
 -- debajo de la más barata, o el realista si está inflado). Un lote dura horas o días: con
 -- el guardado al empezar se anunciaba al precio de entonces. Sin el objeto en el escaneo,
 -- el de cuando empezaste. Devuelve el precio de ahora y el de cuando empezaste
+-- (el precio de 24 h). Con un
+-- precio en vivo recién buscado (Earn.LiveFresh), el que sale de él (Earn.LiveDecision).
+-- Devuelve el precio de ahora, el de cuando empezaste y, si hay precio en vivo, la
+-- decisión { live, dip, alt, planned }
 function Earn.BatchPostPrice(line)
   local start = tonumber(line.price) or 0
   local scan = ES:CurrentScan()
   local entry = scan and type(scan.items) == "table" and scan.items[line.itemID]
-  local now = entry and entry.minUnit and ES.Market.ListPrice(ES.Market:FairPrice(line.itemID, entry.minUnit))
-  return now or start, start
+  local planned = entry and entry.minUnit and Earn.ListPriceFor(line.itemID, entry.minUnit) or start
+  local live = Earn.LiveFresh(line.itemID)
+  if live ~= nil then
+    local price, dip, alt = Earn.LiveDecision(planned, live)
+    return price, start, { live = live, dip = dip, alt = alt, planned = planned }
+  end
+  return planned, start
+end
+
+---------------------------------------------------------------------------
+-- Anunciar con el precio en vivo (D4). Un clic busca el objeto en la AH (ES:LiveMinPrice:
+-- anunciar pide un clic tuyo, y la respuesta llega después); el siguiente, en
+-- LIVE_FRESH s, anuncia con ese precio. Si alguien ha hundido el precio por debajo de lo
+-- que contabas (LIVE_DIP), pregunta: esperar a tu precio o igualar
+---------------------------------------------------------------------------
+-- Un precio comprobado vale LIVE_FRESH s para anunciar con un clic; con la AH abierta se
+-- vuelve a comprobar solo pasados LIVE_REFRESH s (Sell:AutoCheck) y al pasar el ratón por
+-- la fila (Sell.CheckNow), así la fila no caduca mientras la miras y nunca se anuncia con
+-- un precio viejo (Bruno 16-12: «pulsa otra vez» seguía saliendo; «tiene que detectar
+-- igualmente si hay un undercut»)
+Earn.LIVE_FRESH = 30
+Earn.LIVE_REFRESH = 15
+Earn.LIVE_DIP = 0.95
+local liveCache = {} -- itemID -> { min (o false: nadie más lo vende), at }
+function Earn.ClearLive() liveCache = {} end
+
+-- El precio en vivo de hace menos de LIVE_FRESH s: la más barata de otros, false si no hay
+-- ninguna de otros, nil si no se ha buscado (o no se pudo)
+function Earn.LiveFresh(itemID)
+  local c = liveCache[itemID]
+  if c and time() - c.at <= Earn.LIVE_FRESH then return c.min end
+  return nil
+end
+-- Segundos desde que se comprobó (nil: nunca o caducado)
+function Earn.LiveAge(itemID)
+  local c = liveCache[itemID]
+  if c and time() - c.at <= Earn.LIVE_FRESH then return time() - c.at end
+  return nil
+end
+-- La última más barata comprobada aunque tenga más de LIVE_FRESH s (hasta LIVE_KEEP), para
+-- decidir AH o vendedor en el Inventario y la ventana de vender. Con LiveFresh, a los 30 s
+-- se volvía al precio del escaneo: lo que la comprobación había pasado al vendedor salía
+-- otra vez en la ventana un segundo y se iba (Bruno 18-12, Journeyman's Backpack). Para
+-- anunciar sigue mandando LiveFresh (Sell.Post vuelve a mirar la AH)
+Earn.LIVE_KEEP = 600
+function Earn.LiveLast(itemID)
+  local c = liveCache[itemID]
+  if c and time() - c.at <= Earn.LIVE_KEEP then return c.min end
+  return nil
+end
+function Earn.SetLive(itemID, min) -- (también para pruebas)
+  liveCache[itemID] = min ~= nil and { min = min, at = time() } or nil
+end
+
+-- A cuánto anunciar con lo que contabas (`planned`, por unidad) y la más barata de ahora
+-- (`live`; false: nadie más). Devuelve precio, dip (ha bajado mucho: preguntar) y alt
+-- (igualando, para la pregunta): se iguala a la más barata, nunca 1 cobre por debajo
+-- (Discord 15-12: «anunciar a -1c por defecto hunde los precios de la AH»). Si hay hueco por
+-- encima, sube hasta ella (más dinero); si está un poco por debajo (hasta LIVE_DIP),
+-- igualarla (se vende igual); si está mucho más abajo, tu precio y se pregunta
+function Earn.LiveDecision(planned, live)
+  if not live then return planned, false end
+  -- (1 cobre menos si lo pide el selector de la ventana de vender: AuctionSell.PriceMode)
+  local cut = ES.db and ES.db.postPrice == "undercut" and 1 or 0
+  local match = math.max(1, math.floor(live) - cut)
+  local dip = live < planned * Earn.LIVE_DIP
+  if match >= planned then return match, false, match end
+  if not dip then return match, false, match end
+  return planned, true, match
+end
+
+-- Clic de «Anunciar» de una línea del lote (`bl`) con `n` unidades. `done`: repintar.
+-- Devuelve "search" si este clic solo ha buscado el precio (el siguiente anuncia)
+function Earn.PostBatchLine(bl, n, done)
+  local itemID = bl.itemID
+  -- (si la AH no contestó hace poco, no se vuelve a buscar: AuctionSell.Post anuncia al
+  -- precio previsto. Antes cada clic volvía a buscar y no anunciaba nunca)
+  local Sell = ES.AuctionSell
+  local failed = Sell and Sell.CheckFailed and Sell.CheckFailed(itemID)
+  if Earn.LiveFresh(itemID) == nil and not failed and ES.CanLiveSearch and ES:CanLiveSearch() then
+    ES:LiveMinPrice(itemID, function(min)
+      Earn.SetLive(itemID, min)
+      if min == nil and Sell and Sell.MarkFailed then Sell.MarkFailed(itemID) end
+      if min ~= nil then
+        local price = Earn.BatchPostPrice(bl)
+        ES:Print(string.format(L["%s: la más barata ahora, %s. Pulsa otra vez para anunciar a %s."],
+          ES:DataItemName(itemID) or ("#" .. itemID), min and ES.MoneyExact(min) or L["ninguna de otros"], ES.MoneyExact(price)))
+      end
+      if done then done() end
+    end)
+    return "search"
+  end
+  local price, _, d = Earn.BatchPostPrice(bl)
+  local Ledger = ES.Ledger
+  local function PP(x) return Ledger and Ledger.PostPrice and Ledger.PostPrice(x) or x end
+  local hours = ES.Assistant and ES.Assistant.BatchHours and ES.Assistant.BatchHours() or Earn.DepositHours()
+  if not (d and d.dip) then
+    -- (con precio en vivo, el aviso de precios viejos sobra: fresh)
+    ES.AuctionSell.Post(itemID, n, PP(price), hours, done, nil, d ~= nil)
+    return "post"
+  end
+  local name = ES:DataItemName(itemID) or ("#" .. itemID)
+  ES:Confirm({
+    noCheck = true, title = L["Han bajado el precio"],
+    text = string.format(L["%s: la más barata está ahora a %s y contabas con %s."], name, ES.MoneyExact(d.live), ES.MoneyExact(d.planned))
+      .. "\n\n" .. L["Esperar: se suele vender en un día. Igualar: antes, pero deja menos."],
+    extra = 30,
+    yes = string.format(L["Esperar a %s"], ES.MoneyExact(PP(d.planned))),
+    no = string.format(L["Igualar a %s"], ES.MoneyExact(PP(d.alt))),
+    onYes = function()
+      if Ledger then Ledger:PostOnAH(itemID, n, PP(d.planned), hours) end
+      if done then done() end
+    end,
+    onNo = function()
+      if Ledger then Ledger:PostOnAH(itemID, n, PP(d.alt), hours) end
+      if done then done() end
+    end,
+    closeOn = "AUCTION_HOUSE_CLOSED",
+  })
+  return "ask"
 end
 
 -- Las líneas que se fijan de unas ideas ya costeadas (el lote de hoy): las que aún
@@ -623,7 +964,10 @@ function Earn.BatchLinesFrom(ideas)
         crafts = crafts, done = 0, sellWhere = idea.sellWhere,
         price = idea.sellWhere == "ah" and idea.price or e.vendor or 0,
         have0 = ES:ItemCount(e.itemID) or 0, sale = idea.sale, invest = idea.invest, profit = idea.profit,
-        buy = {}, made = {} }
+        buy = {}, made = {},
+        -- (el aviso de la fila, como al empezarlo: EarnUI AlertTag)
+        inflated = idea.sellWhere == "ah" and e.fair and e.fair.inflated and true or nil,
+        cooldown = idea.cooldown and true or nil }
       local buyOf, madeOf = {}, {}
       local function Buy(itemID, source, qty, cost)
         local b = buyOf[itemID]
@@ -659,6 +1003,8 @@ function Earn.BatchLinesFrom(ideas)
       for _, b in ipairs(line.buy) do
         b.unit = b.cost / math.max(1e-9, b.per * crafts)
         b.cost = nil
+        -- (lo de la AH, hasta dónde se puede pagar: Earn.PayUpTo)
+        if b.source == "ah" then b.max = Earn.PayUpTo(idea, crafts, b) end
       end
       lines[#lines + 1] = line
     end
@@ -759,6 +1105,49 @@ function Earn.BatchCrafted(spellID)
     end
   end
   return false
+end
+
+-- En la AH no hay bastante de `itemID` al precio que paga el lote (Earn.PayUpTo): faltan
+-- `short` unidades que no se compran. Bajan las fabricaciones que quedan de las líneas
+-- que lo usan (primero la que menos puede pagar) hasta cubrirlo, con su inversión y su
+-- beneficio a escala; las que se quedan sin ninguna, fuera (sin ninguna línea, el lote se
+-- deja). Devuelve cuántas fabricaciones bajó
+function Earn.CapBatchBuy(itemID, short)
+  local batch = Earn.ActiveBatch()
+  if not batch or not itemID or not short or short <= 0 then return 0 end
+  local users = {}
+  for _, line in ipairs(batch.lines) do
+    if Earn.BatchLeft(line) > 0 then
+      for _, b in ipairs(line.buy) do
+        if type(b) == "table" and b.itemID == itemID and (tonumber(b.per) or 0) > 0 then
+          users[#users + 1] = { line = line, b = b }
+          break
+        end
+      end
+    end
+  end
+  table.sort(users, function(x, y) return (tonumber(x.b.max) or math.huge) < (tonumber(y.b.max) or math.huge) end)
+  local cut = 0
+  for _, u in ipairs(users) do
+    if short <= 1e-6 then break end
+    local line, per = u.line, tonumber(u.b.per)
+    local n = math.min(Earn.BatchLeft(line), math.ceil(short / per - 1e-6))
+    if n > 0 then
+      local old = line.crafts
+      line.crafts = old - n
+      local f = line.crafts / old
+      line.invest = (tonumber(line.invest) or 0) * f
+      line.profit = (tonumber(line.profit) or 0) * f
+      short, cut = short - n * per, cut + n
+    end
+  end
+  if cut == 0 then return 0 end
+  for i = #batch.lines, 1, -1 do
+    local line = batch.lines[i]
+    if line.crafts <= 0 and (line.done or 0) == 0 then table.remove(batch.lines, i) end
+  end
+  if not batch.lines[1] then Earn.StopBatch() else Earn.BatchChanged() end
+  return cut
 end
 
 -- ¿Ha terminado el lote? Todas sus líneas fabricadas y, de cada producto, como mucho lo
@@ -883,20 +1272,30 @@ function Earn:Ideas()
         Earn.AddLearnable(res, e, profKey, rank, minLine, cooldown)
       elseif e.learnSource == "known" then
         res.known = res.known + 1
-        if usable and e.cost and e.profit and e.profit >= math.max(MIN_PROFIT, e.cost * margin) then
-          local idea = { e = e, profKey = profKey, itemID = e.itemID, sellWhere = e.sellWhere, unitCost = e.cost,
+        -- En la AH, con el precio de 24 h (Earn.Pricing), no con el mínimo de ahora; si así no llega a lo del vendedor, al vendedor
+        local pricing = e.cost and e.profit and Earn.Pricing(e)
+        local unitProfit = pricing and pricing.profit or e.profit
+        if usable and e.cost and unitProfit and unitProfit >= math.max(MIN_PROFIT, e.cost * margin) then
+          local idea = { e = e, profKey = profKey, itemID = e.itemID, sellWhere = pricing and pricing.sellWhere or e.sellWhere,
+            unitCost = e.cost, pricing = pricing,
             cooldown = cooldown or nil, cdUnknown = cooldown and cdLeft == nil or nil,
             cdGroup = cooldown and ES.Planner.CooldownGroup(e.recipe, e.id) or nil }
           if idea.sellWhere == "ah" then
             idea.signals = ES.Market:Signals(e.itemID)
             idea.verdict = idea.signals.verdict
-            idea.price = ES.Market.ListPrice(e.fair) or 1
+            idea.price = pricing.list
+            idea.priceSource, idea.priceCut = pricing.source, pricing.cut
+            -- Por fabricación: prudente (sale, abajo), al precio de ahora y un 10% más bajo
+            idea.saleNow, idea.sale90 = pricing.high * e.qty, pricing.low90 * e.qty
             -- Con TSM: lo que en la región se vende poco (ventas al día o tasa de venta por
             -- debajo de los mínimos) o muy por debajo del precio con el que contamos no entra
             -- en el lote: va con las de "evitar" (Discord: Shadoweave Boots a ~2 al día y
             -- 0,14 de tasa, en el lote de hoy)
             local s = idea.signals
-            if s.demand.flag or ES.Market.TSMLowPrice(s, e.ahPrice or e.ahMin) then idea.tsmAvoid = true end
+            if s.demand.flag or ES.Market.TSMLowPrice(s, idea.price or e.ahPrice or e.ahMin) then idea.tsmAvoid = true end
+            -- ¿Aguanta con los precios habituales? Si no, no entra en el lote (sale en Más
+            -- opciones: con los de ahora sí da beneficio). Earn.HoldsUp
+            idea.shaky = not Earn.HoldsUp(e) or nil
           end
           if idea.verdict == "avoid" or idea.tsmAvoid then
             -- (sin costear: con lo más que se fabricaría, ¿llegaría al mínimo?)
@@ -911,7 +1310,7 @@ function Earn:Ideas()
             idea.ctx = ctx
             idea.wanted = math.floor(ES:ItemCount(e.itemID) / math.max(1, e.qty)) + 1
             idea.why = L["receta con enfriamiento, una cada vez."]
-            idea.sale = e.ahNet * e.qty
+            idea.sale = pricing.low * e.qty
           else
             idea.ctx = ctx
             idea.wanted, idea.why = Batch(idea, e)
@@ -920,7 +1319,7 @@ function Earn:Ideas()
             if custom then
               idea.recommended, idea.wanted, idea.custom = idea.wanted, custom, true
             end
-            idea.sale = (idea.sellWhere == "ah" and e.ahNet or e.vendor) * e.qty -- por fabricación
+            idea.sale = (idea.sellWhere == "ah" and pricing.low or e.vendor) * e.qty -- por fabricación (prudente)
           end
           if idea.sellWhere == "vendor" then
             -- Se costea después del lote (con lo que el lote ya compra)
@@ -929,7 +1328,8 @@ function Earn:Ideas()
             Earn.CostIdea(idea)
             -- (la que elegiste tú se queda aunque baje del mínimo: si no, desaparecía al pulsar −)
             if idea.custom or Earn.MeetsMin(idea) then
-              idea.score = idea.profit * ((idea.verdict == "watch" or idea.verdict == "unknown") and WATCH_WEIGHT or 1)
+              -- (margen fino: como «ojo», un pequeño undercut se lo come)
+              idea.score = idea.profit * ((idea.verdict == "watch" or idea.verdict == "unknown" or idea.thin) and WATCH_WEIGHT or 1)
               res.ideas[#res.ideas + 1] = idea
             else
               res.hidden = res.hidden + 1
@@ -974,13 +1374,38 @@ function Earn:Ideas()
   for _, idea in ipairs(res.ideas) do ctxs[idea.ctx] = true end
   for _, idea in ipairs(res.vendor) do ctxs[idea.ctx] = true end
   for ctx in pairs(ctxs) do ctx.used = {} end
-  for _, idea in ipairs(res.ideas) do
+  local charged = {}
+  -- Con tope de inversión, primero lo que más deja por cada oro que inviertes (las de
+  -- cantidad elegida por ti y las de enfriamiento, delante como siempre)
+  local budget = Earn.Budget()
+  local fill = res.ideas
+  if budget then
+    fill = {}
+    for i, idea in ipairs(res.ideas) do fill[i] = idea end
+    local function Ratio(i) return (i.score or 0) / math.max(1, i.invest or 0) end
+    table.sort(fill, function(a, b)
+      if (a.custom or false) ~= (b.custom or false) then return a.custom == true end
+      if (a.cooldown or false) ~= (b.cooldown or false) then return a.cooldown == true end
+      local ra, rb = Ratio(a), Ratio(b)
+      if ra ~= rb then return ra > rb end
+      return a.score > b.score
+    end)
+  end
+  res.budget = budget
+  for _, idea in ipairs(fill) do
     if #res.batch >= BATCH_SIZE then break end
+    idea.budgetCut, idea.overBudget = nil, nil
     Earn.CostIdea(idea)
+    local station = Earn.ChargeStation(idea, charged)
+    if budget and (idea.invest or 0) > budget - res.invest then
+      station = Earn.FitBudget(idea, budget - res.invest, charged)
+    end
     -- (con los materiales que ya compran las anteriores puede quedarse por debajo del mínimo)
-    if not idea.sharedWith and (idea.custom or ((idea.crafts == 0 or idea.profit > 0) and Earn.MeetsMin(idea))) then
+    -- (y las que no aguantan con los precios habituales, fuera: idea.shaky)
+    if not idea.sharedWith and not idea.overBudget and (idea.custom or (not idea.shaky and (idea.crafts == 0 or idea.profit > 0) and Earn.MeetsMin(idea))) then
       res.batch[#res.batch + 1] = idea
       idea.inBatch = true
+      if station then charged[station] = true end
       res.invest = res.invest + idea.invest
       -- (lo que inviertes es lo que te falta por pagar; el beneficio, el del lote entero)
       res.profit = res.profit + (idea.lotProfit or idea.profit)
@@ -1030,6 +1455,35 @@ function Earn:Ideas()
   table.sort(res.vendor, function(a, b) return a.profit > b.profit end)
   cache = res
   return res
+end
+
+-- La receta no cabe entera en lo que queda del tope (`left`): las más fabricaciones que
+-- caben (idea.budgetCut). Si no cabe ni una, idea.overBudget: no entra en el lote y sale en
+-- Más opciones. Devuelve la estación que paga (Earn.ChargeStation), como ella
+function Earn.FitBudget(idea, left, charged)
+  local haveCrafts = math.floor((idea.have or 0) / math.max(1, idea.e.qty))
+  local wanted = idea.wanted or 0
+  if idea.cooldown or idea.sellWhere == "vendor" or wanted - haveCrafts <= 1 then
+    idea.overBudget = true
+    return nil
+  end
+  local lo, hi, best = haveCrafts + 1, wanted - 1, nil
+  while lo <= hi do
+    local mid = math.floor((lo + hi) / 2)
+    idea.wanted = mid
+    Earn.CostIdea(idea)
+    Earn.ChargeStation(idea, charged)
+    if (idea.invest or 0) <= left then best, lo = mid, mid + 1 else hi = mid - 1 end
+  end
+  idea.wanted = best or wanted
+  Earn.CostIdea(idea)
+  local station = Earn.ChargeStation(idea, charged)
+  if not best or (idea.invest or 0) > left then
+    idea.overBudget = true
+    return nil
+  end
+  idea.budgetCut = true
+  return station
 end
 
 ---------------------------------------------------------------------------

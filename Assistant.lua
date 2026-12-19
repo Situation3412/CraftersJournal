@@ -35,7 +35,6 @@ local TOP_GAP = 7    -- aire entre los iconos de la pestaña de arriba
 -- Modo de compra: bolsa (por tramos) y caja (la ruta entera)
 local MODE_ICON, MODE_GAP, MODE_BORDER = 22, 4, 1 -- (MODE_BORDER: grosor del marco)
 local MODE_STAGE_ICON = "Interface\\Icons\\INV_Misc_Bag_10"
-local BATCH_HOURS, HOUR_W = { 2, 8, 24 }, 26 -- duración de las subastas del lote (A.BatchHours)
 local MODE_ROUTE_ICON = "Interface\\Icons\\INV_Crate_02"
 local HELP_ICON = "Interface\\GossipFrame\\ActiveQuestIcon" -- el ? amarillo de las misiones
 -- Pestaña de ◀ ▶: margen dentro, cuánto se mete bajo el marco, distancia al borde derecho
@@ -87,11 +86,12 @@ function A.Profession()
   return best, newest
 end
 
--- Horas de las subastas que anuncia el asistente del lote (su selector, en la pestaña de
--- arriba): 2, 8 o 24; por defecto 2
+-- Horas de las subastas que anuncia el asistente del lote: 24 h, anunciar al precio al que
+-- se suele vender en un día y esperar (openspec realistic-earn-sale-price: Earn.DepositHours).
+-- Antes había un selector de 2, 8 o 24 h (2 por defecto): se quitó para que el lote tenga
+-- una sola forma de vender
 function A.BatchHours()
-  local h = ES.db and ES.db.assistant and ES.db.assistant.batchHours
-  return (h == 8 or h == 24) and h or 2
+  return ES.Earn and ES.Earn.DepositHours and ES.Earn.DepositHours() or 24
 end
 
 -- El lote empezado de Ganar dinero (Earn.ActiveBatch) va en el estado del asistente con
@@ -1251,71 +1251,17 @@ local function CreateUI()
   seg.stage, seg.route = Part(true), Part(false)
   seg.stage:SetPoint("LEFT", seg, "LEFT", 0, 0)
   seg.route:SetPoint("LEFT", seg.stage, "RIGHT", MODE_GAP, 0)
-  -- Con el lote de Ganar dinero, en el sitio del modo de compra (el lote se compra entero):
-  -- la duración de sus subastas, 2 h, 8 h o 24 h (A.BatchHours; por defecto 2 h: menos
-  -- depósito, y si te hacen undercut vuelves a anunciar antes)
-  local dur = CreateFrame("Frame", nil, top)
-  frame.duration = dur
-  dur:SetSize(HOUR_W * #BATCH_HOURS + MODE_GAP * (#BATCH_HOURS - 1), MODE_ICON)
-  dur:SetPoint("RIGHT", help, "LEFT", -TOP_GAP - 2, 0)
-  dur.buttons = {}
-  for i, hours in ipairs(BATCH_HOURS) do
-    local b = CreateFrame("Button", nil, dur)
-    b.hours = hours
-    b:SetSize(HOUR_W, MODE_ICON)
-    if i == 1 then b:SetPoint("LEFT", dur, "LEFT", 0, 0) else b:SetPoint("LEFT", dur.buttons[i - 1], "RIGHT", MODE_GAP, 0) end
-    b.border = b:CreateTexture(nil, "BACKGROUND")
-    b.border:SetAllPoints()
-    b.inner = b:CreateTexture(nil, "BORDER")
-    b.inner:SetPoint("TOPLEFT", MODE_BORDER, -MODE_BORDER)
-    b.inner:SetPoint("BOTTOMRIGHT", -MODE_BORDER, MODE_BORDER)
-    b.inner:SetColorTexture(0.08, 0.07, 0.05, 1)
-    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    b.text:SetPoint("CENTER", 0, 0)
-    b.text:SetText(hours .. "h")
-    local hl = b:CreateTexture(nil, "HIGHLIGHT")
-    hl:SetAllPoints(b.inner)
-    hl:SetColorTexture(1, 0.82, 0.25, 0.2)
-    b:SetScript("OnClick", function(self)
-      DB().batchHours = self.hours ~= 2 and self.hours or nil
-      A.FitTopTab()
-      A.Refresh()
-    end)
-    b:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_TOP")
-      GameTooltip:AddLine(string.format(L["Subastas del lote: %d h"], self.hours))
-      GameTooltip:AddLine(L["Lo que anuncia el asistente del lote dura esto en la AH. Más corta, depósito más barato: si te hacen undercut, vuelves a anunciar antes."], 0.8, 0.8, 0.8, true)
-      if self.active then GameTooltip:AddLine(L["Es la de ahora."], 0.4, 1, 0.4)
-      else GameTooltip:AddLine(L["Clic: anunciar con esta duración."], 0.5, 0.8, 1) end
-      GameTooltip:Show()
-    end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    dur.buttons[i] = b
-  end
   -- (la pestaña, del ancho de lo que lleva: va anclada por la derecha)
   local TOP_W_BASE = TAB_INSET * 2 + GEAR_SIZE + TOP_GAP + WIN_SIZE + TOP_GAP + CLOSE_SIZE + TOP_GAP + 2
   local TOP_W = TOP_W_BASE + MODE_ICON * 2 + MODE_GAP
-  local TOP_W_BATCH = TOP_W_BASE + dur:GetWidth()
+  local TOP_W_BATCH = TOP_W_BASE -- (el lote: sin modo de compra, se compra entero)
   top:SetSize(TOP_W, TAB_H)
   -- Encendido el del modo de ahora
   function A.FitTopTab()
-    -- (el lote de Ganar dinero no tiene modo de compra: se compra entero; en su sitio, la
-    -- duración de sus subastas)
+    -- (el lote de Ganar dinero no tiene modo de compra: se compra entero)
     local withMode = state.profKey ~= A.BATCH
     seg:SetShown(withMode)
-    dur:SetShown(not withMode)
     top:SetWidth(withMode and TOP_W or TOP_W_BATCH)
-    local hours = A.BatchHours()
-    for _, b in ipairs(dur.buttons) do
-      b.active = b.hours == hours
-      if b.active then
-        b.border:SetColorTexture(1, 0.78, 0.2, 1)
-        b.text:SetTextColor(1, 0.82, 0)
-      else
-        b.border:SetColorTexture(0.25, 0.2, 0.12, 1)
-        b.text:SetTextColor(0.6, 0.6, 0.6)
-      end
-    end
     local byPhase = (not state.profKey or ES.Shopping.ByPhase(state.profKey)) and true or false
     seg.byPhase = byPhase
     for _, b in ipairs({ seg.stage, seg.route }) do

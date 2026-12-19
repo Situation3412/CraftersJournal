@@ -25,6 +25,16 @@ local function CoinString(copper)
   return (game(copper):gsub("%s+|T", "|T"))
 end
 
+-- Opción «Ocultar el cobre cuando hay oro» (ES.db.hideCopper; Bruno, 2026-12-12; activada por defecto: false = desactivada): desde 1
+-- de oro, redondeado a la plata. En todo el addon: lo usan Money y MoneyInline
+function ES.HideCopper(copper)
+  if ES.db and ES.db.hideCopper ~= false and math.abs(copper) >= 10000 then
+    local sign = copper < 0 and -1 or 1
+    return sign * math.floor(math.abs(copper) / 100 + 0.5) * 100
+  end
+  return copper
+end
+
 local function Money(copper)
   copper = tonumber(copper)
   -- Sin cantidad, NaN (no es igual a sí mismo) o infinito: una raya, no un error
@@ -32,6 +42,7 @@ local function Money(copper)
     return "|cff888888—|r"
   end
   copper = math.floor(copper + 0.5)
+  copper = ES.HideCopper(copper)
   -- GetCoinTextureString solo acepta positivos (con negativos daba error: registro de
   -- errores de la 0.44, aviso de ruta que cuesta más): el signo va delante
   if copper < 0 then return "-" .. CoinString(-copper) end
@@ -39,10 +50,22 @@ local function Money(copper)
 end
 ES.Money = Money
 
+-- Precio exacto, siempre con cobres, aunque esté «Ocultar el cobre cuando hay oro»: para
+-- los precios de anunciar y la más barata de la AH. Con el cobre oculto, 31g 0s 93c salía
+-- «31g 1s» y parecía que se anunciaba por encima de la más barata (Bruno, 14-12)
+function ES.MoneyExact(copper)
+  copper = tonumber(copper)
+  if not copper or copper ~= copper or copper == math.huge or copper == -math.huge then return Money(copper) end
+  copper = math.floor(copper + 0.5)
+  if copper < 0 then return "-" .. CoinString(-copper) end
+  return CoinString(copper)
+end
+
 -- Dinero dentro de un texto de letra más pequeña (las citas de la ruta): los
 -- iconos del juego quedan altos, así que se bajan `offsetY` píxeles
 function ES.MoneyInline(copper, offsetY)
   copper = math.floor((copper or 0) + 0.5)
+  copper = ES.HideCopper(copper)
   local function Icon(name) return string.format("|TInterface\\MoneyFrame\\UI-%sIcon:0:0:2:%d|t", name, offsetY or 0) end
   local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
   local parts = {}
@@ -193,7 +216,7 @@ local function CreateMainFrame()
 
   -- Working Overtime activo (talento de legado, ES:UpdateSkillUpBonus): su icono y una
   -- etiqueta junto al título, en las páginas de rutas. Su tooltip dice si las rutas lo
-  -- cuentan (ES.COUNT_OVERTIME; por ahora no) y que comprar por tramos lo compensa
+  -- cuentan (ES.COUNT_OVERTIME) o, si no, que comprar por tramos lo compensa
   local ot = CreateFrame("Frame", nil, f)
   ot:SetSize(200, 22)
   ot:EnableMouse(true)
@@ -553,6 +576,147 @@ function ES:FlashTab(key, sound)
   end
 end
 
+---------------------------------------------------------------------------
+-- Farmeo es nuevo (farm-tab-new-badge): hasta abrir Farmeo una vez, su pestaña lleva
+-- la etiqueta «NUEVO» y, con la ventana abierta, un globo a su lado la señala. Abrir
+-- Farmeo (pestaña, globo, /cj farm...) quita las dos cosas para siempre
+-- (ES.db.farmTabSeen, de la cuenta); la X del globo, solo el globo (ES.db.farmTipClosed).
+-- Nada con Farmeo apagado (ES.FarmEnabled) u oculto en Opciones > Pestañas
+---------------------------------------------------------------------------
+local TIP_W, TIP_PAD = 230, 10
+
+local function FarmTabOf(f)
+  for _, tab in ipairs(f and f.tabs or {}) do if tab.key == "farm" then return tab end end
+end
+
+-- La cinta roja con borde dorado: en la esquina de arriba a la derecha del icono de la
+-- pestaña y junto al título del globo
+local function CreateNewBadge(parent)
+  local b = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+  b:SetFrameLevel(parent:GetFrameLevel() + 5)
+  b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+  b:SetBackdropColor(0.78, 0.10, 0.06, 1)
+  b:SetBackdropBorderColor(1, 0.82, 0.25, 1)
+  b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  b.text:SetPoint("CENTER", 0, 0)
+  b.text:SetText(L["NUEVO"])
+  local w = b.text:GetStringWidth()
+  b:SetSize(math.max(34, (tonumber(w) or 0) + 8), 15)
+  -- Late despacio, para que se vea entre los iconos sin molestar
+  local ag = b:CreateAnimationGroup()
+  local down = ag:CreateAnimation("Alpha")
+  down:SetFromAlpha(1) down:SetToAlpha(0.55) down:SetDuration(0.9) down:SetOrder(1)
+  local up = ag:CreateAnimation("Alpha")
+  up:SetFromAlpha(0.55) up:SetToAlpha(1) up:SetDuration(0.9) up:SetOrder(2)
+  ag:SetLooping("REPEAT")
+  b.pulse = ag
+  return b
+end
+
+-- El globo: borde dorado como el banner del asistente, flecha hacia la pestaña. Clic =
+-- abre Farmeo; X = no volver a enseñarlo
+local function CreateFarmTip(f)
+  local tip = CreateFrame("Button", nil, f, "BackdropTemplate")
+  tip:SetFrameLevel(f:GetFrameLevel() + 40)
+  tip:SetWidth(TIP_W)
+  tip:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+    tile = true, tileSize = 16, edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  tip:SetBackdropColor(0.10, 0.08, 0.04, 0.97)
+  tip:SetBackdropBorderColor(1, 0.82, 0.25, 1)
+  local hl = tip:CreateTexture(nil, "HIGHLIGHT")
+  hl:SetPoint("TOPLEFT", 3, -3)
+  hl:SetPoint("BOTTOMRIGHT", -3, 3)
+  hl:SetColorTexture(1, 0.82, 0.25, 0.08)
+  tip.title = tip:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  tip.title:SetPoint("TOPLEFT", TIP_PAD, -TIP_PAD)
+  tip.title:SetJustifyH("LEFT")
+  tip.title:SetText(L["Farmeo"])
+  tip.badge = CreateNewBadge(tip)
+  tip.badge:SetPoint("LEFT", tip.title, "RIGHT", 6, 0)
+  tip.text = tip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  tip.text:SetPoint("TOPLEFT", tip.title, "BOTTOMLEFT", 0, -5)
+  tip.text:SetWidth(TIP_W - 2 * TIP_PAD)
+  tip.text:SetJustifyH("LEFT")
+  tip.text:SetWordWrap(true)
+  tip.text:SetText(L["Dónde farmear oro y cuánto da cada sitio por hora. Haz clic para verlo."])
+  local h = tonumber(tip.text:GetStringHeight()) or 0
+  tip:SetHeight(TIP_PAD + 14 + 5 + math.max(h, 26) + TIP_PAD)
+  tip.close = CreateFrame("Button", nil, tip, "UIPanelCloseButton")
+  tip.close:SetSize(22, 22)
+  tip.close:SetPoint("TOPRIGHT", 1, 1)
+  tip.close:SetScript("OnClick", function()
+    ES.db.farmTipClosed = true
+    tip:Hide()
+  end)
+  tip:SetScript("OnClick", function() ES:SelectPage("farm") end)
+  -- La flecha: un rombo dorado medio tapado por el globo (con otro oscuro dentro)
+  tip.arrow = CreateFrame("Frame", nil, f)
+  tip.arrow:SetFrameLevel(f:GetFrameLevel() + 39)
+  tip.arrow:SetSize(16, 16)
+  local outer = tip.arrow:CreateTexture(nil, "ARTWORK")
+  outer:SetAllPoints()
+  outer:SetColorTexture(1, 0.82, 0.25, 1)
+  local inner = tip.arrow:CreateTexture(nil, "OVERLAY")
+  inner:SetPoint("CENTER")
+  inner:SetSize(13, 13)
+  inner:SetColorTexture(0.10, 0.08, 0.04, 1)
+  if outer.SetRotation then
+    outer:SetRotation(math.pi / 4)
+    inner:SetRotation(math.pi / 4)
+  else
+    tip.arrow:SetAlpha(0) -- (sin girar sería un cuadrado: mejor sin flecha)
+  end
+  tip:SetScript("OnHide", function() tip.arrow:Hide() end)
+  tip:SetScript("OnShow", function() tip.arrow:Show() end)
+  tip:Hide()
+  tip.arrow:Hide()
+  return tip
+end
+
+-- Coloca el globo a la derecha de la pestaña (a la izquierda si ahí no cabe en pantalla)
+local function PlaceFarmTip(tip, tab)
+  tip:ClearAllPoints()
+  tip.arrow:ClearAllPoints()
+  local right = tab:GetRight()
+  local width = GetScreenWidth and GetScreenWidth()
+  local ratio = (tab.GetEffectiveScale and UIParent and UIParent.GetEffectiveScale)
+    and tab:GetEffectiveScale() / UIParent:GetEffectiveScale() or 1
+  local left = type(right) == "number" and type(width) == "number" and (right + 12 + TIP_W) * ratio > width
+  if left then
+    tip:SetPoint("RIGHT", tab, "LEFT", -12, 0)
+    tip.arrow:SetPoint("CENTER", tip, "RIGHT", 0, 0)
+  else
+    tip:SetPoint("LEFT", tab, "RIGHT", 10, 0)
+    tip.arrow:SetPoint("CENTER", tip, "LEFT", 0, 0)
+  end
+end
+
+function ES:FarmTabIsNew()
+  return ES.FarmEnabled() and not (self.db and self.db.farmTabSeen) and not Tabs.IsHidden("farm")
+end
+
+-- Pone o quita la etiqueta y el globo (al crear y colocar las pestañas y al cambiar de página)
+function ES:RefreshFarmTabNew(f)
+  f = f or main
+  local tab = FarmTabOf(f)
+  if not tab then return end
+  local on = self:FarmTabIsNew()
+  if on and not tab.newBadge then
+    tab.newBadge = CreateNewBadge(tab)
+    tab.newBadge:SetPoint("TOPRIGHT", tab.icon, "TOPRIGHT", 5, 5)
+  end
+  if tab.newBadge then
+    tab.newBadge:SetShown(on)
+    if on then tab.newBadge.pulse:Play() else tab.newBadge.pulse:Stop() end
+  end
+  local tipOn = on and not self.db.farmTipClosed
+  if tipOn and not f.farmTip then f.farmTip = CreateFarmTip(f) end
+  if f.farmTip then
+    if tipOn then PlaceFarmTip(f.farmTip, tab) end
+    f.farmTip:SetShown(tipOn)
+  end
+end
+
 function ES:CreateSideTabs(f)
   f.tabs = {}
   -- (todas, también las ocultas: dónde va cada una lo decide ES:LayoutTabs)
@@ -610,6 +774,7 @@ function ES:LayoutTabs(f)
     end
   end
   for _, tab in ipairs(f.tabs) do tab:SetShown(shown[tab] or false) end
+  ES:RefreshFarmTabNew(f) -- (Farmeo nuevo: oculta, nada que señalar)
 end
 
 -- Por si acaso (escala, resolución que cambia, marco colocado antes de ajustarse):
@@ -636,6 +801,8 @@ function ES:SelectPage(key)
   for k, page in pairs(main.pages) do page:SetShown(k == key) end
   local tab, back = TabOf(key)
   self.tabLastPage[tab] = key -- (la pestaña vuelve aquí al pulsarla otra vez)
+  if tab == "farm" and not self.db.farmTabSeen then self.db.farmTabSeen = true end -- (ya no es nueva)
+  self:RefreshFarmTabNew()
   for _, t in ipairs(main.tabs or {}) do t:SetChecked(t.key == tab) end
   -- "Volver" solo dentro de una pestaña (una profesión, la colección de una profesión)
   local inner = key ~= tab
@@ -988,16 +1155,22 @@ function ES:UpdateLastScan()
       text = text .. string.format(ES.SEP .. "%ds", self.Scanner.waited) -- esperando al servidor
     end
     main.lastScan:SetText("|cffffd100" .. text .. "|r")
+  elseif fail and scan then
+    -- El último intento no acabó: que "hace 2 días" no parezca un escaneo perdido. Y, al
+    -- lado, de dónde salen los precios: «Cancelado · Precios: de la app · hace 38 min»
+    -- (Bruno 18-12: antes «Cancelado · último: hace 38 min» tapaba que eran de la app)
+    main.lastScan:SetText("|cffff9933" .. L["Cancelado"] .. ES.SEP .. "|r" .. self.CommunityPrices.SourceText(scan))
+    tipScan = scan
   elseif fail then
-    -- El último intento no acabó: que "hace 2 días" no parezca un escaneo perdido
     main.lastScan:SetText("|cffff9933" .. L["Cancelado · último: "] .. (scan and TimeAgo(scan.time) or L["nunca"]) .. "|r")
   else
-    -- «Precios: comunidad · hace 25 min» / «Precios: tu escaneo · hace 3 h», con color
+    -- «Precios: de la app · hace 25 min» / «Precios: tu escaneo · hace 3 h», con color
     -- por edad; el ratón dice de dónde salen (change community-prices-source)
     main.lastScan:SetText(self.CommunityPrices.SourceText(scan) or L["Sin escanear"])
     tipScan = scan
   end
   main.lastScanScan = tipScan -- (el tooltip de la cabecera, HeaderUI.lua)
+  self:UpdateAppPromo() -- (la app pudo escribir sus datos: el aviso de la app se va)
   if main.lastScanHover then
     main.lastScanHover:SetWidth(math.max(1, main.lastScan:GetStringWidth() or 0))
   end
@@ -1081,6 +1254,8 @@ function ES:OnAuctionHouseShow()
     ag:SetLooping("REPEAT")
     ahButton.glow, ahButton.glowAnim = glow, ag
   end
+  -- (app-hint-first-install) «Deja de escanear: usa la app», encima del texto de los precios
+  if self.AttachAppPromoAH then self:AttachAppPromoAH(ahButton) end
   -- (escondidos si la última AH fue la neutral: vuelven a salir)
   if self.ahListButton then self.ahListButton:Show() end
   self:PlaceScanButtons()
@@ -1131,7 +1306,12 @@ function ES:ShowAutoscanNotice(minutes)
     self.autoscanNotice = n
   end
   n.text:SetText(string.format(L["Auctionator escanea solo al abrir la Casa de Subastas (cada %d min). Con Crafter's Journal no hace falta: escanea cuando quieras con su botón. Para quitarlo: /atr config y desmarca su escaneo automático."], minutes or 15))
-  if self.Scanner.AuctionatorSlash() then n.options:Show() else n.options:Hide() end
+  local withOptions = self.Scanner.AuctionatorSlash() and true or false
+  if withOptions then n.options:Show() else n.options:Hide() end
+  -- (fit-ui-texts) Los dos botones crecen con su texto y el aviso, con ellos
+  local optW = ES.UI.FitButton(n.options, 170, 240) or 170
+  local neverW = ES.UI.FitButton(n.never, 116, 200) or 116
+  n:SetWidth(math.max(300, (withOptions and optW + 8 or 0) + neverW + 12))
   n:Show()
 end
 
@@ -1159,7 +1339,7 @@ end
 -- En el tooltip de los botones de escanear: si hace falta escanear y, si Auctionator
 -- escanea solo al abrir la AH, que lo hace (sin cambiar nada suyo)
 -- (open-ah-without-scan) ¿El botón de encima de la AH escanea al pulsarlo? Solo si hace
--- falta (sin precios o de más de 2 h) y se puede (sin escaneo en curso ni cuenta atrás)
+-- falta (sin precios o de más de 6 h, CommunityPrices.StaleSeconds) y se puede (sin escaneo en curso ni cuenta atrás)
 -- La opción «Escanear al abrir el addon desde la AH»: "always", "stale" (por defecto) o "never"
 function ES:AHButtonScanMode()
   local v = self.db and self.db.ahButtonScan
@@ -1394,6 +1574,11 @@ function ES:Confirm(opts)
     ES.OptionLabel and ES.OptionLabel(opts.key) or opts.key) or "")
   d.ok:SetText(opts.yes or YES or L["Sí"])
   d.cancel:SetText(opts.no or NO or L["No"])
+  -- (fit-ui-texts) Los botones crecen con su texto («Сначала сканировать» no cabía en 120)
+  -- y el diálogo, con ellos
+  local okW = ES.UI.FitButton(d.ok, 120, 200) or 120
+  local noW = opts.single and 0 or (ES.UI.FitButton(d.cancel, 120, 200) or 120)
+  d:SetWidth(math.max(380, 2 * math.max(okW, noW) + 8 + 48))
   d.cancel:SetShown(not opts.single)
   d.ok:ClearAllPoints()
   if opts.single then
@@ -1402,4 +1587,4 @@ function ES:Confirm(opts)
     d.ok:SetPoint("BOTTOMRIGHT", d, "BOTTOM", -4, 18)
   end
   d:Show()
-end
+end

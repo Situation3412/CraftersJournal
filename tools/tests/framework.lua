@@ -122,10 +122,19 @@ function Boot(db)
     end
   end
   CraftersJournalDB = db
+  -- El corte de precios viejos (CommunityPrices.STALE_MINUTES, 6 h fijas: simplify-addon-
+  -- options): algunas pruebas lo bajan; cada prueba empieza con el de verdad
+  if ES.CommunityPrices then
+    STALE_MINUTES0 = STALE_MINUTES0 or ES.CommunityPrices.STALE_MINUTES
+    ES.CommunityPrices.STALE_MINUTES = STALE_MINUTES0
+  end
   FireEvent("ADDON_LOADED", "CraftersJournal")
   FireEvent("PLAYER_LOGIN")
   FireEvent("PLAYER_ENTERING_WORLD")
   if stateName then Fixtures.After(stateName) end
+  -- «Ocultar el cobre cuando hay oro» viene activada en el juego; las pruebas, con el
+  -- cobre (comparan cantidades exactas). La suya la pone como en el juego (options.lua)
+  if ES.db and ES.db.hideCopper == nil then ES.db.hideCopper = false end
   RunTimers()
   return ES.db
 end

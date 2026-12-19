@@ -351,12 +351,6 @@ step("señales de mercado (1 escaneo cada 12 h)", function()
   ES.db.tsmMinSold = 2
   assert(not ES.Market:Signals(8888).demand.flag, "mínimo 2 al día y tasa sin mínimo: 3 al día con tasa 0,01 vale")
   ES.db.tsmMinSold, ES.db.tsmMinRate = nil, nil
-  -- Opción quitada: como sin TSM
-  ES.db.noTsmDemand = true
-  ES.Market.ClearTSM()
-  s = ES.Market:Signals(8888)
-  assert(not s.demand.known and not s.demand.tsm and s.verdict == good.verdict, "opción quitada: como sin TSM")
-  ES.db.noTsmDemand = nil
   TSM_API = nil
   ES.Market.ClearTSM()
   ES.db.history, ES.db.track = saved[1], saved[2]
@@ -376,9 +370,9 @@ step("precio inflado (caso Westfall Stew)", function()
     tostring(fp.ref), tostring(fp.days), tostring(fp.inflated), tostring(fp.price), tostring(ES.Market.ListPrice(fp)))
   assert(fp.inflated and fp.ref >= 489 and fp.ref <= 494, "debería detectar el pico")
   assert(fp.price == math.floor(fp.ref * ES.Market.PREMIUM + 0.5), "precio realista")
-  -- Normal: el mínimo de siempre se anuncia 1 cobre por debajo
+  -- Normal: se anuncia igual que el mínimo de siempre (sin rebajar 1 cobre: Discord 15-12)
   local normal = ES.Market:FairPrice(733, 500)
-  assert(not normal.inflated and ES.Market.ListPrice(normal) == 499, "precio normal")
+  assert(not normal.inflated and ES.Market.ListPrice(normal) == 500, "precio normal")
   -- Malvendido: se avisa pero se iguala
   local cheap = ES.Market:FairPrice(733, 200)
   assert(cheap.deflated and cheap.price == 200, "malvendido")
@@ -778,19 +772,9 @@ step("ganar dinero (sin correo)", function()
     assert(not ES.UI.EarnCollapsed(key), "desplegar")
     log[#log+1] = "     secciones plegables: " .. key
   end
-  -- Mínimo con el deslizador: escalón a escalón, y la rueda
-  local savedAfter = C_Timer.After
-  C_Timer.After = function(_, fn) fn() end
-  page.minSlider._scripts.OnValueChanged(page.minSlider, 4)
-  assert(ES.Earn.MinLineProfit() == ES.Earn.MIN_LINE_STEPS[4] and ES.Earn.MinLineStep() == 4, "deslizador: escalón 4")
-  assert(tostring(page.minLabel._text):find("50"), "el texto del mínimo: " .. tostring(page.minLabel._text))
-  page.minSlider.SetValue = function(self, v) self._scripts.OnValueChanged(self, v) end
-  page.minSlider._scripts.OnMouseWheel(page.minSlider, -1)
-  assert(ES.Earn.MinLineStep() == 3, "rueda: un escalón menos")
-  page.minSlider._scripts.OnValueChanged(page.minSlider, 1)
-  assert(ES.Earn.MinLineProfit() == 0, "deslizador al principio: sin mínimo")
-  page.minSlider.SetValue = nil
-  C_Timer.After = savedAfter
+  -- (el mínimo, un solo deslizador en % en la cabecera; Bruno 16-12)
+  assert(page.minSlider and page.minBox:IsShown(), "no está el deslizador del mínimo en la cabecera")
+  assert(page.minMode == nil, "sigue el botón g / %")
   -- Empezar y dejar el lote (openspec start-money-batch): su lista, viva, en la Lista de compra
   local savedChar = ES.charData
   ES.charData = { shopping = {} }
@@ -1007,7 +991,8 @@ step("escanear con barrera de 15 min", function()
   started = false
   ES.Scanner:Start()
   assert(not started and not ES.Scanner:IsBusy(), "no debe pedirse otra vez antes de 15 min")
-  -- El servidor no responde: se abandona a los 120 s con la cuenta atrás ya corriendo
+  -- El servidor no responde: se abandona a los 10 min con la cuenta atrás ya corriendo
+  -- (forever-slow-ah-scan: eran 2 min, y el servidor de Forever tarda a veces más)
   ES.db.lastFullScan = { [ES:CharKey()] = NOW - 16 * 60 }
   ES:RefreshScanButtons()
   assert(f.scanButton._text == "Escanear", "pasados 15 min se puede escanear")
@@ -1015,7 +1000,9 @@ step("escanear con barrera de 15 min", function()
   assert(ES.Scanner:IsBusy(), "debería pedir")
   clock = clock + 61 pending()
   assert(ES.Scanner:IsBusy(), "a los 60 s aún debe esperar (reinos llenos tardan)")
-  clock = clock + 60 pending()
+  clock = clock + 240 pending()
+  assert(ES.Scanner:IsBusy(), "a los 5 min aún debe esperar (el servidor de Forever tarda a veces más de 2 min)")
+  clock = clock + 300 pending()
   assert(not ES.Scanner:IsBusy(), "debería abandonar sin respuesta")
   assert(f.scanButton._text:match("^1[345]:%d%d$"), "cuenta atrás tras no responder: " .. tostring(f.scanButton._text))
   -- Si Auctionator aún no deja otro escaneo, no se pide
@@ -1660,6 +1647,8 @@ step("portada: tarjetas de profesiones", function()
   local restore
   for _, l in ipairs(page.lines) do if l.title and l.title:find("Recetas quitadas") then restore = l end end
   assert(restore, "falta la fila para recuperar las recetas quitadas")
+  -- Arriba del todo (Bruno: abajo nadie la encontraba)
+  assert(page.lines[1] == restore and restore.excludedRow, "la fila de recetas quitadas no es la primera: " .. tostring(page.lines[1].title))
   log[#log+1] = "     quitar receta: " .. restore.title .. " · primer paso ahora " .. page.plan.steps[1].recipe.name
   restore.onClick()
   assert(not ES.db.prof.Leatherworking.excluded and page.plan.steps[1].id == firstStep, "no se recuperó la ruta")
@@ -1671,7 +1660,8 @@ step("portada: tarjetas de profesiones", function()
   local buyLine
   for _, l in ipairs(page.lines) do if l.sub and l.sub:find("Tienes") then buyLine = l break end end
   assert(buyLine, "la lista de la compra debería decir cuántos tienes")
-  assert(buyLine.sub:find("faltan"), "sin nada en las bolsas deberían faltar: " .. buyLine.sub)
+  -- (con la AH abierta, el clic ya dice cuántas: «comprar N», sin repetir «faltan N»; openspec row-text-cuts)
+  assert(buyLine.sub:find("faltan") or buyLine.sub:find("comprar %d+"), "sin nada en las bolsas deberían faltar: " .. buyLine.sub)
   bags = 100000
   ES:RefreshAfterBags()
   for _, l in ipairs(page.lines) do
@@ -1687,7 +1677,11 @@ step("portada: tarjetas de profesiones", function()
   ES.IsAuctionHouseOpen = function() return false end
   ES:RenderPlan(page)
   local ahLine
-  for _, l in ipairs(page.lines) do if l.go and not l.onClick and l.sub and l.sub:find("AH ·") then ahLine = l break end end
+  local inAH -- (la sección dice AH: la fila ya no lo repite; openspec row-text-cuts)
+  for _, l in ipairs(page.lines) do
+    if l.section then inAH = l.section == ES.L["Comprar en la Casa de Subastas"] end
+    if inAH and l.go and not l.onClick and l.sub then ahLine = l break end
+  end
   assert(ahLine, "sin la AH abierta, el clic en un material de la AH debería marcar el subastador")
   local searched
   ES.SearchAuction = function(_, id) searched = id end
@@ -1955,9 +1949,14 @@ step("portada: tarjetas de profesiones", function()
           assert(n == 1, "un solo paso actual a " .. lvl .. ": " .. n)
           -- En la lista, entrenar va donde toca hacerlo: no delante de un recado pendiente
           -- (la receta de la AH, una compra), sino justo antes de fabricar
+          -- (un rango que aún no hace falta, con el instructor lejos y nada más que hacer
+          -- antes: a fabricar, y se entrena en el viaje que haga falta; ArrangeTrip, l.early.
+          -- La fila va detrás del paso, como a mitad de fabricar. Peletería a 125 con Heavy
+          -- Leather 125-135 de lo tuyo, openspec route-intermediate-points)
+          local waits = trainRow and trainRow ~= cur and trainRow.early and cur and cur.stepRecipe and not cur.done or false
           if trainAt and curAt and trainRow ~= cur then
             local cstart = tonumber(tostring(cur.level):match("^(%d+)"))
-            local mid = cur.stepRecipe and cstart and lvl > cstart
+            local mid = (cur.stepRecipe and cstart and lvl > cstart) or waits
             assert(trainAt > curAt, string.format("a %d la fila de entrenar (%d) no debería ir antes del paso actual %s (%d)",
               lvl, trainAt, tostring(cur.title), curAt))
             if not mid then
@@ -1967,14 +1966,16 @@ step("portada: tarjetas de profesiones", function()
             end
           end
           local start = cur and tonumber(tostring(cur.level):match("^(%d+)"))
-          return cur, trainRow, cur and cur.stepRecipe and start and lvl > start
+          return cur, trainRow, cur and cur.stepRecipe and start and lvl > start, waits
         end
         -- Entrenar es el paso actual justo antes de empezar a fabricar (o si lo actual es
         -- aprender en el instructor); con recados pendientes o a mitad de fabricar, aviso
-        local promoted, reminded = false, false
+        local promoted, reminded, waited = false, false, false
         for lvl = rk.skill, prevCap - 1 do
-          local cur, trainRow = At(lvl)
-          if cur.rankCap == rk.cap then
+          local cur, trainRow, _, waits = At(lvl)
+          if waits then
+            waited = true
+          elseif cur.rankCap == rk.cap then
             -- En el instructor: aprende también las recetas que ya puedes y la ruta usa luego
             for _, l in ipairs(page.lines) do
               if l.trainerLearn and not l.done and (l.learnAt or 999) <= lvl then
@@ -2008,8 +2009,8 @@ step("portada: tarjetas de profesiones", function()
         for _, s in ipairs(rebuilt.steps) do
           if s.from >= rk.skill and s.from < prevCap then startsBetween = true end
         end
-        assert(promoted or not startsBetween, "en algún nivel antes del tope, entrenar debería ser el paso actual")
-        log[#log+1] = string.format("     rango antes del tope: paso actual %s, aviso a mitad de fabricar %s", tostring(promoted), tostring(reminded))
+        assert(promoted or waited or not startsBetween, "en algún nivel antes del tope, entrenar debería ser el paso actual")
+        log[#log+1] = string.format("     rango antes del tope: paso actual %s, aviso a mitad de fabricar %s, espera al viaje %s", tostring(promoted), tostring(reminded), tostring(waited))
       end
     end
     -- Ruta completada: lo dice y no se cierra
@@ -2595,18 +2596,19 @@ step("estrella sobre el PNJ al que te manda el addon", function()
   SetRaidTarget, WP.Go, WP.Available = savedSet, savedGo, savedAvail
   log[#log+1] = "     estrella: " .. macro:gsub("\n", " / ")
 end)
-step("icono menos fabricaciones: pesa cada fabricación al elegir", function()
+step("sin recetas en verde, menos fabricaciones: pesa cada fabricación al elegir", function()
   local page
   for _, p in ipairs(ES.professionPages) do if p.profKey == "Enchanting" then page = p end end
-  assert(page.fewerButton, "falta el icono de menos fabricaciones")
+  assert(not page.fewerButton, "sigue el icono de menos fabricaciones (va dentro de recetas en verde)")
+  assert(page.greenButton, "falta el icono de recetas en verde")
   ES.db.prof.Enchanting = ES.db.prof.Enchanting or {}
   local settings = ES.db.prof.Enchanting
-  local saved = settings.fewerCrafts
-  settings.fewerCrafts = nil
+  local saved = settings.noGreen
+  settings.noGreen = nil
   assert(ES:PlanOptions("Enchanting", 79, 150).craftWeight == nil, "por defecto (apagado), la ruta más barata (con el peso mínimo por fabricación)")
   local k1 = ES:PlanKey("Enchanting", 79, 150)
-  page.fewerButton:GetScript("OnClick")(page.fewerButton)
-  assert(settings.fewerCrafts, "el clic no lo activó")
+  page.greenButton:GetScript("OnClick")(page.greenButton)
+  assert(settings.noGreen, "el clic no quitó los verdes")
   assert(ES:PlanOptions("Enchanting", 79, 150).craftWeight == ES.Planner.FEWER_CRAFTS_WEIGHT, "no pasa el peso al plan")
   assert(ES:PlanKey("Enchanting", 79, 150) ~= k1, "la caché no distingue el icono")
   -- La puntuación de una ruta cuenta cada fabricación con ese peso
@@ -2630,8 +2632,12 @@ step("icono menos fabricaciones: pesa cada fabricación al elegir", function()
   local fastPlan = { fees = 0, steps = { { id = 990002, crafts = 10, unitValue = 0, unitCost = 0, from = 1, to = 5 } }, ctx = { opts = { craftWeight = 100 } } }
   assert(ES.Planner.RouteScore(slowPlan) > ES.Planner.RouteScore(fastPlan) + 10000, "con el icono, la ruta lenta puntúa peor")
   C_Spell = savedSpell
-  page.fewerButton:GetScript("OnClick")(page.fewerButton)
-  settings.fewerCrafts = saved
+  page.greenButton:GetScript("OnClick")(page.greenButton)
+  settings.noGreen = saved
+  -- Quien tenía «Menos fabricaciones» activado pasa a sin verdes
+  settings.fewerCrafts = true
+  assert(ES:PlanOptions("Enchanting", 79, 150).craftWeight == ES.Planner.FEWER_CRAFTS_WEIGHT and settings.noGreen and not settings.fewerCrafts, "«Menos fabricaciones» guardado no pasa a sin verdes")
+  settings.noGreen = saved
   log[#log+1] = string.format("     menos fabricaciones: una de 50 s pesa %.0f, una de 3 s %.0f", slow, normal)
 end)
 step("ruta: lo que se tarda en fabricar cada paso y la ruta", function()
@@ -3108,12 +3114,12 @@ step("lista de compra: añadir tramo o ruta entera, con aviso", function()
     local line
     for _, l in ipairs(page.lines) do if l.phaseLine then line = l end end
     assert(line and line.onClick and line.title:find("Tramo"), "falta la fila de la lista de compra (por tramos)")
-    assert(line.sub:find("Pulsa para cambiar a la ruta entera"), "el texto debería decir qué hace pulsar: " .. tostring(line.sub))
+    assert(line.sub:find("Pulsa para comprar la ruta entera"), "el texto debería decir qué hace pulsar: " .. tostring(line.sub))
     line.tooltip(CreateFrame("Frame"))
     line.onClick() -- (pulsar la fila: pasa a la ruta entera)
     assert(ES.db.prof.Leatherworking.byPhase == false, "no pasó a ruta entera")
     for _, l in ipairs(page.lines) do if l.phaseLine then line = l end end
-    assert(line.title:find("Ruta entera") and line.sub:find("solo este tramo"), "la fila debería decir ruta entera: " .. tostring(line.title))
+    assert(line.title:find("ruta entera") and line.sub:find("solo el tramo"), "la fila debería decir ruta entera: " .. tostring(line.title))
     assert(printed[1] and printed[1]:find("Añadido"), "falta el aviso en el chat")
     assert(played == 1, "falta el sonido")
     local shopTab
@@ -3454,17 +3460,13 @@ step("lista por tramos: en verde, por tandas", function()
   end
   P.GREEN_RISK = savedRisk -- (solo para elegir la ruta de prueba; lo demás no lo usa)
   assert(st, "ninguna ruta de prueba tiene un paso en verde en el que la tanda pida menos que el tramo entero")
-  -- El tamaño de la tanda, en las opciones (ES.db.batchCrafts): más pequeña, llega menos lejos
+  -- El tamaño de la tanda: fijo (simplify-addon-options: su deslizador se quitó), y lo
+  -- guardado de antes ya no cuenta
   do
     local savedBatch = ES.db.batchCrafts
     ES.db.batchCrafts = 20
-    local _, small = P.PhaseNeed(plan, st.from)
-    ES.db.batchCrafts = 150
-    local _, big = P.PhaseNeed(plan, st.from)
+    assert(P.BatchCrafts() == P.BATCH_CRAFTS, "el tamaño de la tanda guardado de antes cuenta")
     ES.db.batchCrafts = savedBatch
-    local smallTo, bigTo = small.batchTo or small.to, big.batchTo or big.to
-    assert(smallTo <= bigTo, string.format("tanda de 20 hasta %d, de 150 hasta %d", smallTo, bigTo))
-    assert(P.BatchCrafts() == (savedBatch or P.BATCH_CRAFTS), "sin opción, la de por defecto")
     -- En verde, un colchón (GREEN_Z) para no ir a por más a cada rato (Discord: 4-5 viajes
     -- a por Linen Cloth para Red Linen Bag): con él se pide algo más que sin él
     local savedZ = P.GREEN_Z
@@ -3478,7 +3480,6 @@ step("lista por tramos: en verde, por tandas", function()
       if bare[id] and n.target > bare[id].target then more = true end
     end
     assert(more, "en verde, el colchón pide algo más que lo justo")
-    log[#log+1] = string.format("     tanda (opción): de 20 hasta %d, de 150 hasta %d", smallTo, bigTo)
   end
   -- Al subir dentro del verde, la tanda sigue (lo que pide sale desde tu nivel)
   local _, later = P.PhaseNeed(plan, phase.batchTo)
@@ -3546,7 +3547,7 @@ step("lista de la compra: cuenta lo que hicieron pasos anteriores", function()
   end
   assert(need[item] < made + per, string.format("la lista pide %d hechos antes y solo se hicieron %.1f (fabricaciones de %d)", need[item], made, per))
 end)
-step("Working Overtime: se lee del árbol de legado (las rutas aún no lo cuentan)", function()
+step("Working Overtime: se lee del árbol de legado y las rutas lo cuentan multiplicando", function()
   -- Árbol de legado simulado como lo da C_Traits (sistema 45): un nodo con el talento
   local savedT, savedName, savedGSI, savedPrint = C_Traits, C_Spell, GetSpellInfo, ES.Print
   local rank = 5
@@ -3563,14 +3564,16 @@ step("Working Overtime: se lee del árbol de legado (las rutas aún no lo cuenta
   ES.db.overtimeSpell = nil
   local r, spell = ES:ReadWorkingOvertime()
   assert(r == 5 and spell == 999001 and ES.db.overtimeSpell == 999001, "rango y hechizo de Working Overtime: " .. tostring(r))
-  -- Por ahora las rutas NO lo cuentan (ES.COUNT_OVERTIME = false): se lee el rango para
-  -- el indicador, pero la probabilidad no cambia
+  -- Con ES.COUNT_OVERTIME = false (apagado a mano) se lee el rango para el indicador,
+  -- pero la probabilidad no cambia
+  assert(ES.COUNT_OVERTIME == true, "las rutas cuentan Working Overtime por defecto")
+  ES.COUNT_OVERTIME = false
   local t = { 1, 100, 125, 150 }
   ES.Planner.SKILL_BONUS = 0
   ES:UpdateSkillUpBonus()
   assert(ES.overtimeRank == 5 and ES.Planner.SKILL_BONUS == 0, "sin contarlo, el rango no cambia las rutas: " .. ES.Planner.SKILL_BONUS)
   assert(math.abs(ES.Planner.Chance(t, 125) - 0.50) < 1e-9, "sin contarlo, verde al 50% se queda en 50%")
-  -- Si se activa, multiplica (×1,20), no suma: 50% -> 60%; al final del verde, 2% -> 2,4%
+  -- Por defecto multiplica (×1,20), no suma: 50% -> 60%; al final del verde, 2% -> 2,4%
   -- (sumado daba 22%: la ruta pedía menos de la mitad de las fabricaciones)
   ES.COUNT_OVERTIME = true
   ES:UpdateSkillUpBonus()
@@ -3583,7 +3586,12 @@ step("Working Overtime: se lee del árbol de legado (las rutas aún no lo cuenta
   rank = 0
   ES:UpdateSkillUpBonus()
   assert(ES.Planner.SKILL_BONUS == 0 and ES:PlanKey("Leatherworking", 1, 150, nil) ~= keyWith, "sin el talento: otra clave de ruta")
-  ES.COUNT_OVERTIME = false
+  -- Un rango: ×1,04 (verde al 50% -> 52%)
+  rank = 1
+  ES:UpdateSkillUpBonus()
+  assert(math.abs(ES.Planner.Chance(t, 125) - 0.52) < 1e-9, "rango 1, verde al 50% -> 52%: " .. ES.Planner.Chance(t, 125))
+  rank = 0
+  ES:UpdateSkillUpBonus()
   -- Indicador en la cabecera (sin comando: se lee del juego): con rango, icono y
   -- "Working Overtime +12%" en las páginas de rutas; sin rango, nada
   local mf = ES:GetMainFrame()
@@ -3859,18 +3867,18 @@ step("precio que sube de golpe: TSM y probar la AH si el depósito compensa (Sta
   TSM_API = nil
   local e = Ruby()
   assert(e and e.fair.inflated and e.tryRise, "Star Ruby: subida de golpe, se prueba la AH")
-  assert(e.ahN == 1 and e.listPrice == 8533, "se anuncia al precio real (85s33): " .. tostring(e.listPrice))
+  assert(e.ahN == 1 and e.listPrice == 8534, "se anuncia al precio real (85s34, igualando): " .. tostring(e.listPrice))
   -- TSM dice que en la región se vende a ~84s: la subida es real, no es precio inflado
   local tsm = { rate = 300, sold = 20000, avg = 8400 }
   TSM_API = { GetCustomPriceValue = function(src) if src:find("SaleRate") then return tsm.rate end
     if src:find("SoldPerDay") then return tsm.sold end if src:find("SaleAvg") then return tsm.avg end end }
   e = Ruby()
-  assert(e and not e.fair.inflated and e.fair.tsmSupported and e.ahN == 1 and e.listPrice == 8533, "TSM respalda el precio nuevo")
+  assert(e and not e.fair.inflated and e.fair.tsmSupported and e.ahN == 1 and e.listPrice == 8534, "TSM respalda el precio nuevo")
   -- TSM: venta media de 55s (de antes de la subida) pero se vende mucho: se prueba igual.
   -- Los datos de TSM del juego el 17-11: Star Ruby 55s07 de media, ~102 al día, 72%
   tsm.avg = 5507
   e = Ruby()
-  assert(e and e.fair.inflated and e.tryRise and e.ahN == 1 and e.listPrice == 8533, "la media de TSM va por detrás: se prueba la AH")
+  assert(e and e.fair.inflated and e.tryRise and e.ahN == 1 and e.listPrice == 8534, "la media de TSM va por detrás: se prueba la AH")
   -- TSM: casi no se vende (poca demanda): tampoco
   tsm.avg, tsm.sold, tsm.rate = 8400, 100, 10
   e = Ruby()
@@ -3956,44 +3964,20 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
   confirm.check:SetChecked(true)
   confirm.ok._scripts.OnClick(confirm.ok)
   assert(sold[JUNK] == 2 and not sold[LL] and not sold[UP], "el botón solo vende lo que va al vendedor")
-  assert(ES.db.noInventorySellConfirm == true, "No volver a mostrar debería apagar el aviso")
-  ES.db.noInventorySellConfirm = nil
+  assert(ES.db.noBulkConfirm == true, "No volver a mostrar debería apagar el aviso")
+  ES.db.noBulkConfirm = nil
   -- Clic en una fila con la AH abierta: anuncia
   local posted
   ES.IsAuctionHouseOpen = function() return true end
   ES.Ledger.PostOnAH = function(_, id, n, price) posted = { id, n, price } end
-  -- Primero pregunta (opción activada por defecto); Anunciar anuncia, Cancelar no
-  local savedNoConfirm, savedPrintC = ES.db.noPostConfirm, ES.Print
-  ES.db.noPostConfirm = nil
+  -- Anuncia sin preguntar (simplify-addon-options: fuera «¿Anunciar N × X?»; al anunciar se
+  -- comprueba la AH en vivo y ese doble clic hace de confirmación)
   local function ClickUp()
     for _, row in ipairs(page.rows) do if row.onClick and row.title and tostring(row.title._text):find("3×") then row.onClick() end end
   end
   ClickUp()
   local dlg = CraftersJournalPostConfirm
-  assert(dlg and dlg._shown and not posted, "con la confirmación activada, el clic pregunta antes de anunciar")
-  assert(tostring(dlg.text._text):find("3", 1, true) and tostring(dlg.note._text):find("/cj opciones", 1, true),
-    "la confirmación dice cuántos y dónde se vuelve a activar: " .. tostring(dlg.text._text))
-  dlg.cancel._scripts.OnClick(dlg.cancel)
-  assert(not dlg._shown and not posted, "Cancelar no anuncia")
-  ClickUp()
-  dlg.ok._scripts.OnClick(dlg.ok)
-  assert(posted and posted[1] == UP and posted[2] == 3, "Anunciar en la confirmación no anunció")
-  assert(not ES.db.noPostConfirm, "sin marcar la casilla, sigue preguntando")
-  -- "No volver a preguntar": apaga la opción y desde entonces anuncia directamente
-  posted = nil
-  ES.Print = function() end
-  ClickUp()
-  dlg.check:SetChecked(true)
-  dlg.ok._scripts.OnClick(dlg.ok)
-  assert(posted and ES.db.noPostConfirm == true, "con la casilla marcada, anuncia y deja de preguntar")
-  ES.Print = savedPrintC
-  -- Una sola unidad no pregunta (un clic sin querer no anuncia un montón)
-  ES.db.noPostConfirm, posted = nil, nil
-  ES.AuctionSell.Post(UP, 1, 500, 24)
-  assert(posted and posted[2] == 1 and not dlg._shown, "una sola unidad se anuncia sin preguntar")
-  ES.db.noPostConfirm = true
-  posted = nil
-  ClickUp()
+  assert(not (dlg and dlg._shown), "el clic pregunta antes de anunciar")
   assert(posted and posted[1] == UP and posted[2] == 3, "el clic con la AH abierta no anunció")
   -- Ventana junto a la AH: lo que el Inventario manda a la AH, con clic para anunciar
   do
@@ -4014,6 +3998,14 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
     ES.GetItemData, ITEM_QUALITY_COLORS[3] = savedData, savedQC
     local sp = CraftersJournalAuctionSellPanel
     assert(sp and sp._shown == true, "con la AH abierta sale la ventana de vender en la AH")
+    -- Arriba, el selector Igualar / 1 cobre menos (Bruno 16-12): igualar por defecto; elegir
+    -- 1 cobre menos lo guarda y la lista va debajo
+    assert(sp.priceMode and sp.priceMode.value == "match", "la ventana de vender no tiene el selector Igualar / 1 cobre menos")
+    sp.priceMode.buttons[2]._scripts.OnClick(sp.priceMode.buttons[2])
+    assert(ES.db.postPrice == "undercut" and sp.priceMode.value == "undercut", "elegir 1 cobre menos no se guarda")
+    sp.priceMode.buttons[1]._scripts.OnClick(sp.priceMode.buttons[1])
+    assert(ES.db.postPrice == nil, "volver a Igualar no deja la de por defecto")
+    log[#log+1] = "     ventana de vender: selector Igualar / 1 cobre menos"
     assert(#tips == 1 and tips[1]:find("/cj opciones", 1, true), "la primera vez, el aviso de que se puede quitar: " .. table.concat(tips, " | "))
     ES:WindowTip("sell")
     assert(#tips == 1, "el aviso solo sale una vez")
@@ -4051,7 +4043,7 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
     assert(tostring(upRow.name._text):find("|cff0070dd", 1, true), "el nombre lleva el color de su calidad: " .. tostring(upRow.name._text))
     assert(tostring(sp.hint._text):find("derecho"), "a la vista, qué hace el clic derecho")
     -- Al anunciar, de cuándo son los precios: escaneando, en naranja con el % (y el clic
-    -- no anuncia, Ledger:PostOnAH); de hace más de 1 h, en naranja; recientes, el subtítulo
+    -- no anuncia, Ledger:PostOnAH); de más del corte (6 h), en naranja; recientes, el subtítulo
     do
       local scanRow = ES.db.scans and ES.db.scans[ES:RealmKey()]
       assert(scanRow, "(la prueba necesita un escaneo)")
@@ -4059,9 +4051,9 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
       scanRow.time = time() - 60
       ES.AuctionSell:Refresh()
       assert(tostring(sp.sub._text):find("Para vender"), "precios recientes: el subtítulo de siempre: " .. tostring(sp.sub._text))
-      scanRow.time = time() - 3 * 3600 - 60
+      scanRow.time = time() - 7 * 3600 - 60 -- (viejos: más de 6 h, el corte por defecto)
       ES.AuctionSell:Refresh()
-      assert(tostring(sp.sub._text):find("hace 3 h", 1, true) and tostring(sp.sub._text):find("ff9933"), "precios de hace 3 h, en naranja: " .. tostring(sp.sub._text))
+      assert(tostring(sp.sub._text):find("hace 7 h", 1, true) and tostring(sp.sub._text):find("ff9933"), "precios de hace 7 h, en naranja: " .. tostring(sp.sub._text))
       ES.Scanner.state, ES.Scanner.progress = "scanning", 0.45
       ES:UpdatePostStatus()
       -- Escaneando: la capa de espera tapa las filas (reloj de arena y %), sin el aviso arriba
@@ -4117,7 +4109,7 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
       local all = table.concat(tip, "\n")
       assert(all:find("para probar", 1, true) and all:find("Ctrl+clic: anunciar las 40", 1, true),
         "el tooltip explica por qué 5 y qué hace Ctrl+clic: " .. all)
-      -- Ctrl+clic sin confirmación (noPostConfirm, arriba): las 40, con el aviso en el chat
+      -- Ctrl+clic: las 40, con el aviso en el chat (anunciar no pregunta)
       local printed = {}
       ES.Print = function(_, m) printed[#printed + 1] = tostring(m) end
       IsShiftKeyDown, IsControlKeyDown = function() return false end, function() return true end
@@ -4126,20 +4118,11 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
       assert(posted and posted[2] == 40, "Ctrl+clic: todas (" .. tostring(posted and posted[2]) .. ")")
       assert(printed[1] and printed[1]:find("alertas", 1, true) and printed[1]:find("depósito", 1, true),
         "Ctrl+clic avisa en el chat del riesgo: " .. tostring(printed[1]))
-      -- Con confirmación: el aviso va en el diálogo
-      ES.db.noPostConfirm, posted = nil, nil
-      row._scripts.OnClick(row, "LeftButton")
-      local dlg = CraftersJournalPostConfirm
-      assert(dlg._shown and not posted and tostring(dlg.warn._text):find("alertas", 1, true), "el diálogo avisa: " .. tostring(dlg.warn._text))
-      dlg.ok._scripts.OnClick(dlg.ok)
-      assert(posted and posted[2] == 40, "confirmado: las 40")
-      -- Un clic normal después: las 5 y sin aviso en el diálogo
+      -- Un clic normal después: las 5 y sin aviso
       IsControlKeyDown = function() return false end
-      posted = nil
+      posted, printed = nil, {}
       row._scripts.OnClick(row, "LeftButton")
-      assert(dlg._shown and dlg.warn._shown == false and tostring(dlg.text._text):find("5", 1, true), "clic normal: 5 y sin aviso")
-      dlg.cancel._scripts.OnClick(dlg.cancel)
-      ES.db.noPostConfirm = true
+      assert(posted and posted[2] == 5 and not printed[1], "clic normal: 5 y sin aviso")
       -- Con "bien" ya van todas a la AH: ni "de 40" ni Ctrl+clic
       few.verdict, few.ahN = "good", 40
       ES.AuctionSell:Refresh()
@@ -4243,7 +4226,6 @@ step("inventario: qué vender de las bolsas, dónde y qué guardar", function()
   ES.Market.ReferencePrice, ES.Market.Signals, ES.RouteLock, ES.LockedPlan, ES.Planner.NeedFrom = savedRef, savedSig, savedLock, savedLocked, savedNeed
   ES.Planner.RouteNeed = savedRouteNeed
   ES.Ledger.MerchantOpen, ES.Ledger.SellToVendor, ES.Ledger.PostOnAH, ES.IsAuctionHouseOpen = savedMerchant, savedSell, savedPost, savedAH
-  ES.db.noPostConfirm = savedNoConfirm
   ES:SelectPage("home")
 end)
 step("anunciar con la AH ocupada: un aviso, no uno por clic", function()
@@ -4550,10 +4532,18 @@ step("novedades: una vez por versión, y en vista de desarrollo cuando quieras",
   -- Comparar versiones número a número (0.10 va después de 0.9)
   assert(ES.CompareVersions(latest, previous) == 1 and ES.CompareVersions("0.9.0", "0.10.0") == -1
     and ES.CompareVersions("1.0", "1.0.0") == 0, "comparar versiones")
-  -- Instalación nueva: no sale, se apunta la versión
+  -- Instalación nueva: no salen novedades, se apunta la versión. (app-hint-first-install:
+  -- solo la bienvenida con la tarjeta de la app, si no la tiene; con la app, nada)
   ES.db.whatsNewSeen, ES.db.scans, ES.db.lastPage = nil, {}, nil
   ES:CheckWhatsNew()
-  assert(not Shown() and ES.db.whatsNewSeen == version, "en una instalación nueva no salen novedades")
+  local welcome = ES.WhatsNewFrame()
+  if ES:AppPromoOn() then
+    assert(Shown() and welcome.isWelcome, "en una instalación nueva sin la app no sale la bienvenida")
+  else
+    assert(not Shown(), "en una instalación nueva con la app sale algo")
+  end
+  assert(ES.db.whatsNewSeen == version, "en una instalación nueva no se apunta la versión")
+  Hide()
   -- Quien venía de antes (sin versión vista, pero con escaneos): la de esta versión
   ES.db.whatsNewSeen, ES.db.scans = nil, savedScans
   ES:CheckWhatsNew()
@@ -4561,9 +4551,12 @@ step("novedades: una vez por versión, y en vista de desarrollo cuando quieras",
   local f = ES.WhatsNewFrame()
   assert(tostring(f.sub._text):find(version, 1, true), "la cabecera dice la versión: " .. tostring(f.sub._text))
   local items = 0
-  for _, l in ipairs(f.lines) do if l._shown ~= false and l.icon._shown ~= false and tostring(l.text._text) ~= "" then items = items + 1 end end
-  -- (las de imagen, una página cada una en vez de una fila)
-  if f.page and f.page._shown and f.pages then items = items + #f.pages end
+  if f.page and f.page._shown and f.pages then
+    -- (las de imagen, una página cada una; las demás, filas en la última página)
+    for _, p in ipairs(f.pages) do items = items + (p.rows and #p.rows or 1) end
+  else
+    for _, l in ipairs(f.lines) do if l._shown ~= false and l.icon._shown ~= false and tostring(l.text._text) ~= "" then items = items + 1 end end
+  end
   -- (la de elegir algo, su diapositiva sola)
   if f.choiceView and f.choiceView._shown then items = items + 1 end
   assert(items == #ES.WHATS_NEW[1].items, "una fila o una página por novedad: " .. items)
@@ -4904,7 +4897,7 @@ step("calculadora: desglose en crudo, precios a mano y cálculos guardados", fun
     assert(math.abs(rh.profit - res.profit) < 0.01, "la duración no cambia el beneficio")
   end
   c.hours = nil
-  assert(res.cutRate == 0.05 and res.saleSource == "ah" and res.sale == 49999, "venta en la AH a 1c menos: " .. tostring(res.sale))
+  assert(res.cutRate == 0.05 and res.saleSource == "ah" and res.sale == 50000, "venta en la AH igual que la más barata: " .. tostring(res.sale))
   -- Precio a mano: solo en este cálculo
   c.prices[SILK] = Calc.ParseMoney("2,7")
   local res2 = Calc:Compute(c)
@@ -5650,6 +5643,7 @@ step("opciones: engranaje de la cabecera y categorías", function()
   -- (sin las de algo apagado: las de Farmeo, en desarrollo, con `available`)
   local shown = 0
   for _, o in ipairs(ES.OPTIONS) do if not o.available or o.available() then shown = shown + 1 end end
+  -- (simplify-addon-options: la opción del aviso de zona, la única que se escondía, se quitó)
   assert(shown == #ES.OPTIONS, "opciones apagadas en la copia de desarrollo: " .. (#ES.OPTIONS - shown))
   assert(#w.checks == shown and #w.categoryButtons == #ES.OPTION_CATEGORIES, "todas las opciones y categorías en la ventana")
   -- Cambiar de categoría: se ve solo la suya, con su nombre arriba y marcada a la izquierda
@@ -5663,39 +5657,24 @@ step("opciones: engranaje de la cabecera y categorías", function()
     assert(b.sel._shown == (b.key == "auction"), "solo la categoría elegida sale marcada: " .. b.key)
   end
   -- Su casilla funciona como antes (mismo sitio en ES.db)
-  local savedPC = ES.db.noPostConfirm
+  local savedPC = ES.db.noAuctionSellWindow
   local pc
-  for _, cb in ipairs(w.pages.auction.checks) do if cb.option.key == "noPostConfirm" then pc = cb end end
-  assert(pc and pc:GetChecked() == not savedPC, "la casilla de confirmar, en Casa de Subastas y con su valor")
+  for _, cb in ipairs(w.pages.auction.checks) do if cb.option.key == "noAuctionSellWindow" then pc = cb end end
+  assert(pc and pc:GetChecked() == not savedPC, "la casilla de vender en la AH, en Casa de Subastas y con su valor")
   pc:SetChecked(false)
   pc._scripts.OnClick(pc)
-  assert(ES.db.noPostConfirm == true, "desmarcada, se guarda como antes")
+  assert(ES.db.noAuctionSellWindow == true, "desmarcada, se guarda como antes")
   pc:SetChecked(true)
   pc._scripts.OnClick(pc)
-  assert(ES.db.noPostConfirm == nil, "marcada otra vez, se quita")
-  ES.db.noPostConfirm = savedPC
-  -- Ganar dinero: los umbrales de TSM son deslizadores por escalones
+  assert(ES.db.noAuctionSellWindow == nil, "marcada otra vez, se quita")
+  ES.db.noAuctionSellWindow = savedPC
+  -- Ganar dinero: ni los umbrales de TSM (audit-addon-options) ni la casilla de la demanda
+  -- de TSM (simplify-addon-options: se usa siempre que esté)
   ES:OpenOptions("earn")
-  local sold, rate, tsmCb
   for _, cb in ipairs(w.pages.earn.checks) do
-    if cb.option.key == "tsmMinSold" then sold = cb elseif cb.option.key == "tsmMinRate" then rate = cb
-    elseif cb.option.key == "noTsmDemand" then tsmCb = cb end
+    local k = cb.option.key
+    assert(k ~= "noTsmDemand" and k ~= "tsmMinSold" and k ~= "tsmMinRate", "Ganar dinero: sigue la opción " .. k)
   end
-  assert(sold and sold.isSlider and rate and rate.isSlider, "los umbrales de TSM, en Ganar dinero y como deslizadores")
-  assert(sold.value._text == string.format(ES.L["%s al día"], "1") and rate.value._text == "0,15",
-    "por defecto: 1 al día y tasa 0,15: " .. tostring(sold.value._text) .. " / " .. tostring(rate.value._text))
-  assert(sold.Set(1) and ES.db.tsmMinSold == 0 and ES.Market.TSMMinSold() == 0, "escalón 1: 0 (no cuenta)")
-  assert(sold.value._text == ES.L["No cuenta"], "con 0 dice que no cuenta: " .. tostring(sold.value._text))
-  assert(sold.Set(6) and ES.db.tsmMinSold == 5, "escalón 6: 5 al día")
-  assert(sold.Set(4) and ES.db.tsmMinSold == nil, "el de por defecto no se guarda")
-  assert(not sold.Set(4), "el mismo escalón no recalcula")
-  -- Sin la demanda de TSM, en gris (y se repinta la página al quitarla)
-  tsmCb:SetChecked(false)
-  tsmCb._scripts.OnClick(tsmCb)
-  assert(ES.db.noTsmDemand == true and not sold.option.enabled(), "sin TSM, los umbrales no cuentan")
-  tsmCb:SetChecked(true)
-  tsmCb._scripts.OnClick(tsmCb)
-  assert(ES.db.noTsmDemand == nil and sold.option.enabled(), "con TSM otra vez, se pueden tocar")
   -- /cj opciones abre la ventana (en la última categoría); OpenOptions con categoría, en esa
   ES:OpenOptions("auction")
   w:Hide()
@@ -6032,9 +6011,9 @@ step("ruta: filas de compra (paran al empezar el tramo o sin poder fabricar)", f
         local total = ES.Planner.WholeCraftedNeed(plan, c1.itemID, math.max(120, plan.from or 0), plan.reached or plan.to)
         assert(total and total >= c1.quantity, "con margen, al menos lo de la ruta: " .. tostring(total) .. " / " .. c1.quantity)
         assert(tostring(prep.title):find(tostring(total - 10) .. "×"), "el título debería decir lo que queda: " .. tostring(prep.title))
-        -- (con el colchón dicho aparte: "2490 en total (80 de margen) · tienes 10")
+        -- ("2490 en total · tienes 10"; el colchón, en el tooltip)
         local _, base = ES.Planner.WholeCraftedNeed(plan, c1.itemID, math.max(120, plan.from or 0), plan.reached or plan.to)
-        local said = total > base and string.format("%d en total (%d de margen) · tienes 10", total, total - base) or (total .. " en total · tienes 10")
+        local said = total .. " en total · tienes 10" -- (el margen, en el tooltip: openspec row-text-cuts)
         assert(tostring(prep.sub):find(said, 1, true), "falta el total y lo que tienes: " .. tostring(prep.sub))
         assert(tostring(prep.sub):find("Hourglass"), "falta el tiempo de fabricar lo que queda: " .. tostring(prep.sub))
         -- En el asistente, sin el porqué (está en la ventana): solo cuántas y el tiempo
@@ -6094,7 +6073,7 @@ step("ruta: filas de compra (paran al empezar el tramo o sin poder fabricar)", f
         assert(total and total >= cb.quantity + 10, "con margen, al menos lo de la ruta y las bolsas: " .. tostring(total))
         assert(tostring(row.title):find(" " .. (total - 10) .. "×"), string.format("con bolsas, fabrica %d (no %d): %s", total - 10, total - 20, tostring(row.title)))
         local _, base = ES.Planner.WholeCraftedNeed(bagPlan, c1.itemID, bagPlan.from, bagPlan.reached or bagPlan.to)
-        local said = total > base and string.format("%d en total (%d de margen) · tienes 10", total, total - base) or (total .. " en total · tienes 10")
+        local said = total .. " en total · tienes 10" -- (el margen, en el tooltip: openspec row-text-cuts)
         assert(tostring(row.sub):find(said, 1, true), "con bolsas, el total cuenta lo tuyo: " .. tostring(row.sub))
         log[#log+1] = string.format("     con bolsas: fabrica %d · %d en total · tienes 10", total - 10, total)
       else
@@ -7510,7 +7489,7 @@ step("métodos de marcos que existen en el juego", function()
     SetBackdropBorderColor SetBackdropColor SetBlendMode SetClampedToScreen SetColorTexture
     SetDesaturated SetDisabledTexture SetDuration SetEnabled SetFocus SetFont SetFontObject
     SetFrameLevel SetFrameStrata SetFromAlpha SetGradient SetHeight SetHighlightTexture
-    SetHyperlink SetItemByID SetJustifyH SetJustifyV SetLooping SetMaxLetters SetMinMaxValues
+    SetHyperlink SetItemByID SetJustifyH SetJustifyV SetLooping SetMaxLetters SetTextInsets SetMinMaxValues
     SetMotionScriptsWhileDisabled SetMouseClickEnabled SetMovable SetNormalTexture SetNumeric
     SetObeyStepOnDrag SetOrder SetOrientation SetOwner SetPoint SetPropagateMouseClicks
     SetPushedTexture SetScrollChild SetShadowOffset SetSize SetSpacing SetStatusBarColor
@@ -7519,6 +7498,7 @@ step("métodos de marcos que existen en el juego", function()
     StopMovingOrSizing UnlockHighlight UnregisterAllEvents UpdateScrollChildRect
     SetGradientAlpha SetRotation CreateMaskTexture AddMaskTexture SetMaxLines SetToplevel GetZoom
     SetClampRectInsets GetRight RegisterUnitEvent GetChildren IsProtected GetUnboundedStringWidth
+    GetTextWidth SetNormalFontObject SetHighlightFontObject SetDisabledFontObject
   ]]):gmatch("%a+") do REAL[name] = true end
   -- (SetGradientAlpha ya no existe en el cliente, pero solo se usa protegida con
   -- "elseif tex.SetGradientAlpha" para clientes viejos: HomeUI.lua. SetMaxLines, igual:

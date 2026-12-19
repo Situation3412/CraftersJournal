@@ -137,6 +137,23 @@ function ES:CommodityTiers(itemID, okUnit)
   return t.min and t or nil
 end
 
+-- Unidades a la venta (de otros) a `maxUnit` por unidad o menos, según los resultados que
+-- ya tiene la ventana de compra; nil sin resultados
+function ES:CommodityUnitsUpTo(itemID, maxUnit)
+  local A = C_AuctionHouse
+  if not (A and A.GetNumCommoditySearchResults and A.GetCommoditySearchResultInfo) then return nil end
+  local okN, n = pcall(A.GetNumCommoditySearchResults, itemID)
+  if not okN or not n or n == 0 then return nil end
+  local units = 0
+  for i = 1, n do
+    local ok, r = pcall(A.GetCommoditySearchResultInfo, itemID, i)
+    local price = ok and r and r.unitPrice
+    local q = ok and r and (r.quantity or 0) - (r.numOwnerItems or 0) or 0
+    if price and q > 0 and price <= maxUnit then units = units + q end
+  end
+  return units
+end
+
 -- Cantidad a poner en la compra: lo que falta, pero como mucho lo de la franja barata
 local function CheapQuantity(itemID, qty, okUnit)
   local t = ES:CommodityTiers(itemID, okUnit)
@@ -168,6 +185,9 @@ end
 -- Si solo una parte está barata, pone solo esa parte (ver CHEAP_BAND) y lo dice en
 -- el chat: compras por tandas y nadie te deja pagando el precio caro.
 -- `okUnit` (opcional): precio por unidad que sigue siendo aceptable.
+-- `maxUnit` (opcional, el lote de Ganar dinero: Earn.PayUpTo): no se pone ninguna por
+-- encima; si no hay bastantes a ese precio, el lote baja las fabricaciones que no se
+-- pueden comprar (Earn.CapBatchBuy) y se dice en el chat.
 local RESULTS_WAIT, RESULTS_RETRIES = 2, 4 -- s esperando resultados antes de volver a pedirlos
 local REPEAT_GAP = 1 -- s: un segundo clic en el mismo material no vuelve a buscar
 local BACK_GAP = 0.2 -- s entre volver a la lista y abrir otra vez el material
@@ -192,7 +212,7 @@ local function Back(f)
   return false
 end
 
-function ES:OpenAuctionBuy(itemID, qty, okUnit)
+function ES:OpenAuctionBuy(itemID, qty, okUnit, maxUnit)
   -- (intentaste comprarlo en esta visita: si no había bastante, la ruta lo dirá al
   -- cerrar la AH; ver ES.buyTried en ProfessionUI.lua)
   ES.buyTried = ES.buyTried or { ah = {}, sells = {} }
@@ -238,6 +258,22 @@ function ES:OpenAuctionBuy(itemID, qty, okUnit)
     if not ES:CommodityTiers(itemID, okUnit) then return end -- aún sin resultados
     buying.got = true
     local n, t = CheapQuantity(itemID, qty, okUnit)
+    -- Paga hasta: lo de más no se pone; lo que no se puede comprar a ese precio, fuera del
+    -- lote (una vez por clic: los resultados se refrescan al comprar)
+    local upTo = maxUnit and ES:CommodityUnitsUpTo(itemID, maxUnit)
+    if upTo and upTo < n then
+      n = upTo
+      if not buying.capped then
+        buying.capped = true
+        local cut = ES.Earn and ES.Earn.CapBatchBuy and ES.Earn.CapBatchBuy(itemID, qty - upTo) or 0
+        if cut > 0 then
+          ES:Print(string.format(L["%s: solo %d a %s o menos; el lote baja %d fabricaciones."],
+            ItemName(itemID) or itemID, upTo, ES.Money(maxUnit), cut))
+        end
+        warned = true -- (el aviso de la franja barata sobra)
+      end
+      if n <= 0 then return end
+    end
     SetBuyQuantity(n)
     if not buying.holding then
       buying.holding = true
@@ -323,3 +359,121 @@ function ES:SetupAuctionPanel(ahFrame)
 end
 
 ES.AuctionState = state -- para pruebas
+
+---------------------------------------------------------------------------
+-- Precio en vivo de un objeto que vas a anunciar (openspec realistic-earn-sale-price,
+-- D4): una búsqueda de solo ese objeto en la AH abierta, para anunciar con el precio de
+-- ahora y no con el del último escaneo (Discord: «a los 40 min de escanear, al anunciar
+-- el lote, los precios ya no son los del escaneo»). Lo tuyo no cuenta (no compites
+-- contigo). `cb(min)`: min = la más barata de los demás por unidad, false si no hay
+-- ninguna de otros, nil si no se pudo saber (sin AH, sin respuesta en LIVE_WAIT s).
+-- Anunciar pide un clic tuyo (el juego): por eso la búsqueda va en un clic y el anuncio,
+-- con el precio ya sabido, en el siguiente (Earn.PostBatchLine)
+---------------------------------------------------------------------------
+local LIVE_WAIT = 3
+local live = {} -- itemID -> { cb = { ... } } mientras se espera
+
+function ES:CanLiveSearch()
+  local A = C_AuctionHouse
+  return self:IsAuctionHouseOpen() and A ~= nil and A.SendSearchQuery ~= nil and A.MakeItemKey ~= nil
+end
+
+-- Nivel de objeto del que llevas en las bolsas (el primero que se encuentre), o nil
+local function BagItemLevel(itemID)
+  local C = C_Container
+  local info = (C_Item and C_Item.GetDetailedItemLevelInfo) or GetDetailedItemLevelInfo
+  if not (C and C.GetContainerNumSlots and C.GetContainerItemID and C.GetContainerItemLink and info) then return nil end
+  for bag = 0, 5 do
+    local okN, n = pcall(C.GetContainerNumSlots, bag)
+    for slot = 1, (okN and tonumber(n) or 0) do
+      if C.GetContainerItemID(bag, slot) == itemID then
+        local ok, lvl = pcall(info, C.GetContainerItemLink(bag, slot))
+        return ok and type(lvl) == "number" and lvl > 0 and lvl or nil
+      end
+    end
+  end
+  return nil
+end
+
+-- En la AH, solo de otro nivel de objeto que el tuyo (mismo nombre, otro objeto: Shadowcraft
+-- Bracers de nivel 50 hechos por ti frente a los de mazmorra de nivel 57, Bruno 14-12):
+-- ese nivel, de la última búsqueda en vivo; nil si no
+local otherLevel = {}
+function ES:LiveOtherLevel(itemID) return otherLevel[itemID] end
+
+-- La más barata de los demás en los resultados que ya hay: commodity o, si no, objetos
+-- (los de otro nivel de objeto que el tuyo no cuentan: son otro objeto)
+-- `key`: la del evento de resultados (con su nivel de objeto); sin ella, la del objeto
+local function LiveMin(itemID, key)
+  local A = C_AuctionHouse
+  local t = ES:CommodityTiers(itemID)
+  if t then return t.min end
+  if not (A.GetNumItemSearchResults and A.GetItemSearchResultInfo) then return nil end
+  if type(key) ~= "table" then
+    local okKey
+    okKey, key = pcall(A.MakeItemKey, itemID)
+    if not okKey or not key then return nil end
+  end
+  local okN, n = pcall(A.GetNumItemSearchResults, key)
+  if not okN or not n or n == 0 then return nil end
+  local min, other
+  local mine = BagItemLevel(itemID)
+  for i = 1, n do
+    local ok, r = pcall(A.GetItemSearchResultInfo, key, i)
+    local price = ok and r and r.buyoutAmount
+    local q = ok and r and (r.quantity or 1) or 1
+    local lvl = ok and r and type(r.itemKey) == "table" and tonumber(r.itemKey.itemLevel)
+    if mine and lvl and lvl > 0 and lvl ~= mine then
+      if price and price > 0 and not r.containsOwnerItem then other = other and math.min(other, lvl) or lvl end
+    elseif price and price > 0 and not r.containsOwnerItem then
+      price = price / math.max(1, q)
+      if not min or price < min then min = price end
+    end
+  end
+  otherLevel[itemID] = other
+  return min and math.floor(min) or nil
+end
+ES.LiveMinFromResults = LiveMin -- (para las pruebas)
+
+local function LiveDone(itemID, value)
+  local w = live[itemID]
+  if not w then return end
+  live[itemID] = nil
+  for _, cb in ipairs(w.cb) do pcall(cb, value) end
+end
+
+-- ¿Hay una búsqueda en vivo de este objeto esperando respuesta? (la ventana de vender lo
+-- dice en la fila: «comprobando…», y el clic espera)
+function ES:LiveSearching(itemID) return live[itemID] ~= nil end
+
+function ES:LiveMinPrice(itemID, cb)
+  if not self:CanLiveSearch() then cb(nil) return end
+  local w = live[itemID]
+  if w then w.cb[#w.cb + 1] = cb return end
+  w = { cb = { cb }, sent = GetTime and GetTime() or 0 }
+  live[itemID] = w
+  local A = C_AuctionHouse
+  local ok = pcall(function()
+    local sorts = { { sortOrder = Enum and Enum.AuctionHouseSortOrder and Enum.AuctionHouseSortOrder.Price or 0, reverseSort = false } }
+    A.SendSearchQuery(A.MakeItemKey(itemID), sorts, true)
+  end)
+  if not ok then LiveDone(itemID, nil) return end
+  C_Timer.After(LIVE_WAIT, function()
+    if live[itemID] ~= w then return end
+    -- (sin evento: lo que haya; nada si nunca llegó)
+    local min = LiveMin(itemID)
+    LiveDone(itemID, min)
+  end)
+end
+
+do
+  local f = CreateFrame("Frame")
+  ES.SafeRegister(f, "COMMODITY_SEARCH_RESULTS_UPDATED")
+  ES.SafeRegister(f, "ITEM_SEARCH_RESULTS_UPDATED")
+  f:SetScript("OnEvent", function(_, event, arg)
+    local itemID = event == "COMMODITY_SEARCH_RESULTS_UPDATED" and arg or (type(arg) == "table" and arg.itemID)
+    if not (itemID and live[itemID]) then return end
+    -- (llegan los resultados: sin ninguno de otros, false; nadie más lo vende)
+    LiveDone(itemID, LiveMin(itemID, event == "ITEM_SEARCH_RESULTS_UPDATED" and arg or nil) or false)
+  end)
+end

@@ -4,7 +4,8 @@ local _, ES = ...
 -- (botón "Añadir a la lista de compra"). La enseña la pestaña Lista de compra
 -- (ShoppingUI.lua), desde donde se compra con la AH abierta.
 --
--- Cada lista guarda sus materiales tal cual al añadirla: no cambia con los precios.
+-- Cada lista guarda sus materiales tal cual al añadirla. Lo que falta de la AH se
+-- cuenta al precio del último escaneo si es más nuevo que la lista (CurrentUnit).
 -- Lo que tienes se cuenta con tus bolsas: lo que llevas de cada material llena
 -- primero la lista del tramo (si la hay) y luego las guardadas, de la más antigua a
 -- la más nueva.
@@ -113,6 +114,22 @@ function Shopping.StalePrice(itemID, qty, unit, since)
   if not now then return nil end
   if now >= unit * Shopping.STALE_RATIO and (now - unit) * qty >= Shopping.STALE_MIN then return now end
   return nil
+end
+
+-- Precio por unidad con el que se cuenta lo que falta (fix-shopping-current-prices).
+-- La lista guarda el precio de cuando se hizo; con un escaneo más nuevo que eso (el
+-- tuyo o el de la comunidad, ES:CurrentScan) cuenta el de ese escaneo para comprar
+-- `qty`: Bruno, Calculadora de Gloves of Spell Mastery, la fila decía «AH ~38g 87s/u»
+-- con la Mooncloth a 41g 50s en la AH y su escaneo de hacía 3 min. Sin escaneo más
+-- nuevo, o si ya no está a la venta, el de la lista. Devuelve precio, y true si es el
+-- del escaneo
+function Shopping.CurrentUnit(itemID, qty, unit, since)
+  local scan = ES.db and ES:CurrentScan()
+  if since and scan and scan.time and scan.time > since then
+    local now = Shopping.PriceNow(itemID, qty)
+    if now then return now, true end
+  end
+  return unit, false
 end
 
 -- Quita un material de una lista (si se queda vacía, se quita la lista)
@@ -263,6 +280,9 @@ function Shopping.BatchList()
           end
           n.need = n.need + b.per * left
           n.cost = n.cost + (tonumber(b.unit) or 0) * b.per * left
+          -- Paga hasta (Earn.PayUpTo): el más bajo de las líneas que aún lo piden
+          local max = tonumber(b.max)
+          if max and n.source == "ah" then n.max = math.min(n.max or math.huge, max) end
         end
       end
       for _, m in ipairs(line.made) do
@@ -286,7 +306,7 @@ function Shopping.BatchList()
   for _, n in ipairs(order) do
     local q = math.ceil(n.need - 0.001)
     if q > 0 then
-      list.items[#list.items + 1] = { itemID = n.itemID, need = q, unit = n.cost / n.need, source = n.source }
+      list.items[#list.items + 1] = { itemID = n.itemID, need = q, unit = n.cost / n.need, source = n.source, max = n.max }
     end
   end
   table.sort(list.items, function(a, b) return a.need * (a.unit or 0) > b.need * (b.unit or 0)
@@ -305,8 +325,11 @@ end
 --         traen sus intermedios, list.conv), convertedFrom ({ { itemID del intermedio,
 --         n de ellos, units del material } }),
 --       mail (de bought, lo comprado en la AH que sigue en el correo),
---       stale (precio por unidad de ahora si ya no está el de la lista: StalePrice) } }, done, total, cost } },
---     done, total (materiales), cost (lo que falta, a los precios de cuando se añadió),
+--       stale (precio por unidad de ahora si ya no está el de la lista: StalePrice),
+--       unit (precio por unidad con el que se cuenta lo que falta: CurrentUnit),
+--       repriced (true si unit es el del último escaneo y no el de la lista) } }, done, total, cost } },
+--     done, total (materiales), cost (lo que falta, al precio del último escaneo si es
+--       más nuevo que la lista; si no, al de cuando se añadió),
 --     bySource = { ah = { done, total, cost }, vendor = { ... } } }
 function Shopping.Status()
   local res = { lists = {}, done = 0, total = 0, cost = 0,
@@ -380,12 +403,20 @@ function Shopping.Status()
         -- (lo de la AH con un escaneo más nuevo que lo da bastante más caro: StalePrice)
         stale = it.source ~= "vendor" and missing > 0
           and Shopping.StalePrice(it.itemID, missing, it.unit, list.pricesTime or list.t) or nil }
+      -- (lo de la AH, al precio del último escaneo si es más nuevo que la lista: CurrentUnit)
+      local e = s.items[#s.items]
+      e.unit, e.repriced = it.unit or 0, nil
+      if it.source ~= "vendor" and missing > 0 then
+        local u, fromScan = Shopping.CurrentUnit(it.itemID, missing, it.unit, list.pricesTime or list.t)
+        e.unit = u or 0
+        e.repriced = fromScan or nil
+      end
       s.total = s.total + 1
-      if missing == 0 then s.done = s.done + 1 else s.cost = s.cost + missing * (it.unit or 0) end
+      if missing == 0 then s.done = s.done + 1 else s.cost = s.cost + missing * e.unit end
       -- (y por dónde se compra: el panel de la AH solo cuenta lo de la AH)
       local src = res.bySource[it.source == "vendor" and "vendor" or "ah"]
       src.total = src.total + 1
-      if missing == 0 then src.done = src.done + 1 else src.cost = src.cost + missing * (it.unit or 0) end
+      if missing == 0 then src.done = src.done + 1 else src.cost = src.cost + missing * e.unit end
     end
     res.lists[#res.lists + 1] = s
     res.done, res.total, res.cost = res.done + s.done, res.total + s.total, res.cost + s.cost
@@ -471,7 +502,8 @@ end
 
 -- Lo siguiente que comprar en la AH: el material `current` si aún falta (la compra se
 -- recorta a las baratas: se vuelve a pulsar para el resto); si no, el primero que
--- falte después de él, y si no, el primero. Devuelve itemID, cuántos, precio por unidad.
+-- falte después de él, y si no, el primero. Devuelve itemID, cuántos, precio por unidad y,
+-- si solo lo pide el lote de Ganar dinero, hasta cuánto pagar (Earn.PayUpTo)
 function Shopping.NextToBuy(status, current)
   local list = {}
   for _, s in ipairs(status.lists) do
@@ -486,9 +518,15 @@ function Shopping.NextToBuy(status, current)
   end
   pick = pick or list[start] or list[1]
   -- (si el mismo material está en dos listas, se compra lo de todas juntas)
-  local left = 0
-  for _, e in ipairs(list) do if e.it.itemID == pick.it.itemID then left = left + e.left end end
-  return pick.it.itemID, left, pick.it.unit
+  local left, max = 0, pick.it.max
+  for _, e in ipairs(list) do
+    if e.it.itemID == pick.it.itemID then
+      left = left + e.left
+      -- (también lo pide otra lista: sin tope, la compra es de todas)
+      max = e.it.max and max and math.min(max, e.it.max) or nil
+    end
+  end
+  return pick.it.itemID, left, pick.it.unit, max
 end
 
 -- Cuántos materiales de la AH faltan (para el botón de la AH)

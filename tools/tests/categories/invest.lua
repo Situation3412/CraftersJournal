@@ -1099,7 +1099,7 @@ test("ventana de venta: comisión, realizado y vender de más", function()
   expect(f.err:GetText():find(L["Escribe la cantidad: un número entero mayor que 0."], 1, true), "cantidad 0 sin aviso")
 end)
 
-test("precio al apuntar: total por defecto, por unidad con la opción (selector en las opciones y en la ventana)", function()
+test("precio al apuntar: total por defecto; la ventana recuerda lo último elegido", function()
   Buy(SILK, 40, 3 * S)
   OpenPage("invest")
   ES.OpenInvestEntry(LOTUS, "buy")
@@ -1116,30 +1116,22 @@ test("precio al apuntar: total por defecto, por unidad con la opción (selector 
   ES.OpenInvestEntry(SILK, "sell")
   expect_eq(f.price:GetText(), ES.Calc.FormatMoney(120 * S), "precio total propuesto")
   f:Hide()
-  -- La opción, en Inversiones y como selector: por unidad
-  local opt
-  for _, o in ipairs(ES.OPTIONS) do if o.key == "investPriceMode" then opt = o end end
-  expect(opt and opt.cat == "invest" and opt.kind == "segmented" and opt.default == "total", "la opción no es un selector de Inversiones con el total por defecto")
-  ES:OpenOptions("invest")
-  RunTimers()
-  local row
-  for _, cb in ipairs(ES:OptionsWindow().checks) do if cb.option.key == "investPriceMode" then row = cb end end
-  row = expect(row, "la opción no está en la ventana")
-  expect_eq(row.select.value, "total", "el selector de las opciones marca el total")
-  PickSegment(row.select, "unit")
-  expect_eq(ES.db.investPriceMode, "unit", "guardada")
+  -- (simplify-addon-options, Bruno 18-12) Ya no es una opción de /cj opciones: la ventana
+  -- recuerda lo último que elegiste. Por unidad en una venta: la siguiente, por unidad
+  for _, o in ipairs(ES.OPTIONS) do expect(o.key ~= "investPriceMode", "sigue la opción en /cj opciones") end
+  ES.OpenInvestEntry(SILK, "sell")
+  PickSegment(f.modeSelect, "unit")
+  expect_eq(ES.db.investPriceMode, "unit", "elegir por unidad en la ventana no se recuerda")
+  f:Hide()
   ES.OpenInvestEntry(SILK, "sell")
   ES.Invest.Item = item
-  expect_eq(f.mode, "unit", "con la opción, por unidad")
+  expect_eq(f.mode, "unit", "la siguiente vez no empieza por unidad")
   expect_eq(f.price:GetText(), ES.Calc.FormatMoney(3 * S), "precio por unidad propuesto")
-  -- En la ventana se cambia solo para esta vez
+  -- Volver al total: no se guarda nada (es el de por defecto)
   PickSegment(f.modeSelect, "total")
   expect_eq(f.mode, "total", "el selector de la ventana")
-  expect_eq(ES.db.investPriceMode, "unit", "cambiarlo en la ventana no cambia la opción")
-  f:Hide()
-  -- Volver al total: no se guarda nada (es el de por defecto)
-  PickSegment(row.select, "total")
   expect_eq(ES.db.investPriceMode, nil, "el de por defecto no se guarda")
+  f:Hide()
 end)
 
 test("farmeado: precio 0 se apunta y dice Farmeado en vez del %", function()

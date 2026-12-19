@@ -29,6 +29,10 @@ WORLD_DROP = 12  # más criaturas que esto: botín del mundo (solo se guarda cu�
 ALLIANCE_RACES, HORDE_RACES = 77, 178
 # Capitales por área: un PNJ amistoso con los dos bandos dentro de una solo atiende a ese bando
 CAPITALS = {1519: "A", 1537: "A", 1657: "A", 1637: "H", 1497: "H", 1638: "H"}
+# Dalaran (Alterac Mountains) es de la Alianza en Forever, pero no tiene área propia: su
+# recuadro en el mapa 1416 (x, y de 0 a 1). QuestieDB no dice el bando de Norvin Alderman
+# (251997, Pattern: Azure Silk Cloak) y la ruta mandaba allí a la Horda (Discord, 13 dic)
+DALARAN = (1416, 0.08, 0.23, 0.55, 0.77)
 
 
 def dungeon_entrances():
@@ -338,6 +342,11 @@ def main():
             side = npcs[npc_id][1] if npc_id in npcs else ""
             npcs[npc_id] = [npcs[npc_id][0] if npc_id in npcs else name, side, m, round(x, 4), round(y, 4)]
             fixed += 1
+    # Los de los dos bandos dentro de Dalaran: solo de la Alianza, como en una capital
+    m, x1, x2, y1, y2 = DALARAN
+    for entry in npcs.values():
+        if entry[1] == "" and len(entry) >= 5 and entry[2] == m and x1 <= entry[3] <= x2 and y1 <= entry[4] <= y2:
+            entry[1] = "A"
 
     def lua_str(s):
         return '"' + str(s).replace("\\", "\\\\").replace('"', '\\"') + '"'

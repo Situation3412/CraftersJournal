@@ -69,6 +69,29 @@ test("0.73.1: viniendo de la 0.73.0 sale lo de fabricar en Inversiones", functio
   expect_eq(items[1].title, "Inversiones: lo que fabricas con tu cartera", "la que sale")
 end, { boot = false })
 
+-- (Bruno, 2026-12-18) Lo más destacado de la 0.79.0: con la app, el escaneo que sube
+-- cualquier jugador de tu Casa de Subastas; luego Farmeo. (Bruno 19-12) En páginas con
+-- capturas de marketing: la app, Farmeo, el detalle del spot y Ganar dinero; lo demás, en
+-- filas en la última página. Y todas se ven (ninguna pasa del tope)
+test("0.79.0: páginas de la app, Farmeo, el spot y Ganar dinero, y lo demás en filas al final", function()
+  local v = Notes("0.79.0")
+  expect(v, "sin notas de la 0.79.0")
+  local items = ES.WhatsNewItems({ v })
+  local want = { "Escanea menos con la app", "Nueva pestaña: Farmeo", "Tu farmeo, en directo", "Cada spot, en el mapa",
+    "Ganar dinero, más realista" }
+  expect_eq(#items, #want + 1, "páginas")
+  for i, title in ipairs(want) do
+    expect_eq(items[i].title, title, "página " .. i)
+    expect(items[i].image, "«%s» sin imagen", title)
+  end
+  expect(items[1].text:find("app", 1, true) and items[1].text:find("cualquier jugador", 1, true), "no dice que trae el escaneo de cualquier jugador con la app")
+  local rows = expect(items[#items].rows, "la última página no es de filas")
+  local shown = 0
+  for _, it in ipairs(rows) do expect(not it.image, "fila con imagen: %s", it.title) shown = shown + 1 end
+  for _, it in ipairs(items) do if it.image then shown = shown + 1 end end
+  expect_eq(shown, #v.items, "novedades que no se ven")
+end, { boot = false })
+
 -- Ancho y alto de un TGA (cabecera de 18 bytes)
 local function TgaSize(path)
   local f = io.open(ADDON_DIR .. "/" .. path, "rb")
@@ -130,10 +153,12 @@ test("páginas: la imagen, grande, nítida, centrada y sin deformar", function()
   expect(R.w == 540 and R.h == 500, "sin imágenes, la ventana cambió de tamaño: %dx%d", R.w, R.h)
   WithImageVersion(function(v)
     local items = ES.WhatsNewItems({ v })
-    expect_eq(#items, 2, "páginas")
+    expect_eq(#items, 3, "páginas")
     expect_eq(items[1].title, "Página 1", "primera página")
     expect_eq(items[2].title, "Página 2", "segunda página")
-    for i, it in ipairs(items) do
+    expect(items[3].rows and items[3].rows[1].title == "Fila", "la última no es la de filas")
+    for i = 1, 2 do
+      local it = items[i]
       local img = ES.WhatsNewPageLayout(it.image, S).img
       local want, got = it.image.w / it.image.h, img.w / img.h
       expect(math.abs(want - got) < 0.01, "%d: imagen deformada (%.3f en vez de %.3f)", i, got, want)
@@ -152,12 +177,22 @@ test("páginas: la imagen, grande, nítida, centrada y sin deformar", function()
   end)
 end, { boot = false })
 
-test("con imágenes, solo las de imagen; sin ellas, filas y el tope de siempre", function()
+test("con imágenes, primero las de imagen y lo demás en una página de filas; sin ellas, filas y el tope de siempre", function()
   WithImageVersion(function()
-    -- Te saltaste versiones: aun así, solo las dos de imagen (sin filas de la 0.66.0 ni la 0.63.0)
+    -- Te saltaste versiones: las dos de imagen y, al final, una página con las demás en
+    -- filas (las destacadas primero) y como mucho el tope
     local items = ES.WhatsNewItems(ES:WhatsNewSince("0.62.0", IMG_VERSION))
-    expect_eq(#items, 2, "novedades en la ventana")
+    expect_eq(#items, 3, "páginas en la ventana")
     expect(items[1].image and items[2].image, "sale una sin imagen")
+    local rows = expect(items[3].rows, "sin la página de filas")
+    expect(#rows > 0 and #rows <= ES.WHATS_NEW_MAX_ITEMS, "filas: %d", #rows)
+    expect_eq(rows[1].title, "Nueva pestaña: Inversiones", "la destacada no va primero")
+    local fila
+    for _, it in ipairs(rows) do
+      expect(not it.image, "fila con imagen")
+      if it.title == "Fila" then fila = true end
+    end
+    expect(fila, "falta la novedad sin imagen de la versión")
   end)
   -- La 0.66.0 sin sus imágenes: filas, con la destacada (Inversiones) primero
   local mid = ES.WhatsNewItems({ Notes("0.66.0") })
@@ -181,10 +216,10 @@ test("la ventana con imágenes: dos páginas, se pasan y se cierra en la última
     expect(f.page:IsShown() and not f.list:IsShown() and not f.head:IsShown(), "no salen las páginas solas")
     expect(not f.choiceView:IsShown(), "sale la diapositiva de la elección")
     for _, l in ipairs(f.lines) do expect(not l:IsShown(), "sobra una fila") end
-    expect_eq(#f.pages, 2, "páginas")
+    expect_eq(#f.pages, 3, "páginas")
     expect_eq(f.pageIndex, 1, "empieza en la primera")
     expect(f.page.imageFile:find("Page1", 1, true), "la primera no es la 1: %s", f.page.imageFile)
-    expect_eq(f.page.label:GetText(), "1 / 2", "contador")
+    expect_eq(f.page.label:GetText(), "1 / 3", "contador")
     expect_eq(f.ok:GetText(), ES.L["Siguiente"], "botón en la primera")
     -- La rueda hacia arriba en la primera: nada
     f.page:GetScript("OnMouseWheel")(f.page, 1)
@@ -194,15 +229,27 @@ test("la ventana con imágenes: dos páginas, se pasan y se cierra en la última
     expect(f:IsShown(), "Siguiente cerró la ventana")
     expect_eq(f.pageIndex, 2, "Siguiente no pasó de página")
     expect(f.page.imageFile:find("Page2", 1, true), "la segunda no es la 2: %s", f.page.imageFile)
-    expect_eq(f.page.label:GetText(), "2 / 2", "contador")
-    expect_eq(f.ok:GetText(), ES.L["¡Entendido!"], "botón en la última")
-    -- Clic en la imagen en la última: nada; la flecha de atrás vuelve a la primera
-    f.page.image:GetScript("OnClick")(f.page.image)
-    expect_eq(f.pageIndex, 2, "el clic en la última imagen pasó de página")
+    expect_eq(f.page.label:GetText(), "2 / 3", "contador")
+    expect_eq(f.ok:GetText(), ES.L["Siguiente"], "botón en la segunda")
+    -- La flecha de atrás vuelve a la primera; el clic en la imagen pasa
     f.page.prev:GetScript("OnClick")(f.page.prev)
     expect_eq(f.pageIndex, 1, "la flecha de atrás no vuelve")
     f.page.image:GetScript("OnClick")(f.page.image)
     expect_eq(f.pageIndex, 2, "el clic en la imagen no pasa")
+    -- La última: lo demás en filas, con la cabecera y sin imagen
+    f.page.image:GetScript("OnClick")(f.page.image)
+    expect_eq(f.pageIndex, 3, "no llega a la de filas")
+    expect_eq(f.page.label:GetText(), "3 / 3", "contador")
+    expect(f.head:IsShown() and f.list:IsShown(), "la de filas sin cabecera o lista")
+    expect(not f.page.image:IsShown() and f.page.imageFile == nil, "la de filas sigue con imagen")
+    expect(f.lines[1] and f.lines[1]:IsShown(), "la de filas sin filas")
+    expect_eq(f.ok:GetText(), ES.L["¡Entendido!"], "botón en la última")
+    -- Atrás desde la de filas: vuelve la imagen y se van las filas
+    f.page.prev:GetScript("OnClick")(f.page.prev)
+    expect(f.page.image:IsShown() and not f.list:IsShown() and not f.head:IsShown(), "al volver, sigue la lista")
+    expect(f.page.imageFile:find("Page2", 1, true), "al volver, sin la imagen 2")
+    f.ok:GetScript("OnClick")(f.ok)
+    expect_eq(f.pageIndex, 3, "Siguiente no pasa a la última")
     -- ¡Entendido! en la última: se cierra y suelta la imagen (SetTexture(nil): el juego
     -- libera la textura en vez de guardarla)
     local released
@@ -356,13 +403,61 @@ test("versión nueva: sale una vez", function()
   expect(not f:IsShown(), "sale otra vez con la misma versión")
 end, { state = "scan" })
 
-test("instalación nueva: no hay novedades que enseñar", function()
-  SetVersion(Latest())
-  ES:CheckWhatsNew()
+-- (app-hint-first-install) A quien acaba de instalar no se le enseñan novedades, solo una
+-- vez la tarjeta de la app: lo primero que tiene que saber es que con la app escanea menos
+local function WithoutApp(fn)
+  local savedPrices, savedCommunity = CraftersJournalPrices, CraftersJournalCommunity
+  CraftersJournalPrices, CraftersJournalCommunity = nil, nil
+  local ok, err = pcall(fn)
+  CraftersJournalPrices, CraftersJournalCommunity = savedPrices, savedCommunity
   local f = ES.WhatsNewFrame()
-  expect(not (f and f:IsShown()), "sale a quien acaba de instalar")
-  expect_eq(ES.db.whatsNewSeen, Latest(), "no apunta la versión")
+  if f then f:Hide() end
+  if not ok then error(err, 0) end
+end
+
+test("instalación nueva sin la app: bienvenida con solo «Escanea menos con la app», una vez", function()
+  WithoutApp(function()
+    SetVersion(Latest())
+    ES:CheckWhatsNew()
+    local f = expect(ES.WhatsNewFrame(), "no sale la bienvenida a quien acaba de instalar")
+    expect(f:IsShown(), "la bienvenida no se ve")
+    expect(f.isWelcome, "sale como novedades, no como bienvenida")
+    expect_eq(f.title:GetText(), ES.L["Te damos la bienvenida"], "título")
+    expect_eq(f.sub:GetText(), ES.L["Crafter's Journal: un consejo para empezar."], "subtítulo")
+    local shown = {}
+    for _, l in ipairs(f.lines) do if l:IsShown() then shown[#shown + 1] = l.title:GetText() end end
+    expect_eq(#shown, 1, "filas de la bienvenida")
+    expect_eq(shown[1], ES.L["Escanea menos con la app"], "la tarjeta de la app")
+    expect_eq(ES.db.whatsNewSeen, Latest(), "no apunta la versión")
+    f:Hide()
+    ES:CheckWhatsNew()
+    expect(not f:IsShown(), "la bienvenida sale otra vez")
+  end)
 end, { state = "empty" })
+
+test("instalación nueva con la app, con el aviso oculto o con las novedades apagadas: nada", function()
+  WithoutApp(function()
+    SetVersion(Latest())
+    CraftersJournalPrices = { v = 1, houses = {} }
+    ES:CheckWhatsNew()
+    local f = ES.WhatsNewFrame()
+    expect(not (f and f:IsShown()), "sale a quien ya tiene la app")
+    expect_eq(ES.db.whatsNewSeen, Latest(), "no apunta la versión")
+    CraftersJournalPrices = nil
+    for _, key in ipairs({ "noAppPromo", "noWhatsNew" }) do
+      ES.db.whatsNewSeen = nil
+      ES.db[key] = true
+      ES:CheckWhatsNew()
+      f = ES.WhatsNewFrame()
+      expect(not (f and f:IsShown()), "sale con %s", key)
+      ES.db[key] = nil
+    end
+  end)
+end, { state = "empty" })
+
+test("quien ya tenía el addon ve la tarjeta de la app la primera de las novedades", function()
+  expect(ES.WHATS_NEW[1].items[1] == ES.APP_HINT, "la primera novedad de la última versión no es la de la app")
+end)
 
 test("«no volver a mostrar» y la opción la apagan", function()
   SetVersion(Latest())

@@ -36,23 +36,6 @@ test("cada opción de casilla: cambia lo guardado y se aplica", function()
   for _, page in ipairs(PAGES) do ES:SelectPage(page) RunTimers() end
 end, { state = "full" })
 
-test("cada deslizador: cada escalón se guarda y se aplica", function()
-  local n = 0
-  for _, opt in ipairs(ES.OPTIONS) do
-    if opt.kind == "slider" then
-      for _, v in ipairs(opt.steps) do
-        ES.db[opt.key] = v
-        if opt.apply then opt.apply(v) else ES:ApplyOptions(opt.key) end
-        RunTimers()
-        no_error(opt.text, v)
-      end
-      n = n + 1
-    end
-  end
-  expect(n > 0, "no hay deslizadores")
-  OpenPage("money")
-end, { state = "full" })
-
 test("cada selector de segmentos: cada opción se guarda (la de por defecto, nada)", function()
   local n = 0
   ES:OpenOptions()
@@ -90,7 +73,6 @@ end)
 
 test("Inversiones: sin opción de cartera por personaje (es de la cuenta)", function()
   expect_eq(ES:OptionCategory("investPerChar"), nil, "sigue la opción")
-  expect_eq(ES:OptionCategory("investPriceMode"), "invest", "el precio al apuntar, en Inversiones")
 end)
 
 test("botón del minimapa: esconder y volver a enseñar", function()
@@ -273,6 +255,67 @@ test("pestañas: una oculta pierde solo su icono", function()
   expect(ES:GetMainFrame().pages.favor:IsShown(), "la página de Merchant's Favor se escondió")
   expect_eq(CheckedTab(), nil, "ninguna pestaña marcada tras ocultarla")
 end, { state = "full" })
+
+-- Farmeo es nuevo (farm-tab-new-badge): etiqueta «NUEVO» en su pestaña y un globo que
+-- la señala, hasta abrir Farmeo una vez
+local function FarmTab()
+  for _, tab in ipairs(ES:GetMainFrame().tabs) do if tab.key == "farm" then return tab end end
+end
+local function BadgeShown() local b = FarmTab().newBadge return b ~= nil and b:IsShown() end
+local function TipShown() local t = ES:GetMainFrame().farmTip return t ~= nil and t:IsShown() end
+
+test("Farmeo nuevo: etiqueta y aviso hasta abrir Farmeo; la X solo cierra el aviso", function()
+  local f = OpenMain()
+  expect(BadgeShown(), "la pestaña Farmeo no lleva la etiqueta NUEVO")
+  expect(TipShown(), "no sale el globo que señala Farmeo")
+  expect_eq(FarmTab().newBadge.text:GetText(), ES.L["NUEVO"], "texto de la etiqueta")
+  expect_eq(f.farmTip.title:GetText(), ES.L["Farmeo"], "título del globo")
+  expect_eq(f.farmTip.badge.text:GetText(), ES.L["NUEVO"], "etiqueta del globo")
+  -- La X: fuera el globo para siempre, la etiqueta sigue
+  f.farmTip.close:GetScript("OnClick")(f.farmTip.close)
+  RunTimers()
+  expect(not TipShown(), "el globo sigue tras su X")
+  expect(BadgeShown(), "la X quitó también la etiqueta")
+  ES:HideMainFrame()
+  OpenMain()
+  expect(not TipShown(), "el globo vuelve al abrir otra vez")
+  expect(BadgeShown(), "la etiqueta se fue sin abrir Farmeo")
+  -- Otra página no cuenta; Farmeo sí, para siempre
+  ES:SelectPage("money")
+  expect(BadgeShown(), "la etiqueta se fue al abrir Ganar dinero")
+  local tab = FarmTab()
+  tab:GetScript("OnClick")(tab)
+  RunTimers()
+  expect_eq(ES.db.lastPage, "farm", "la pestaña abre Farmeo")
+  expect(not BadgeShown(), "la etiqueta sigue tras abrir Farmeo")
+  expect(ES.db.farmTabSeen, "no se guardó que ya se abrió Farmeo")
+  ES:HideMainFrame()
+  ES.sessionPage = nil
+  OpenMain()
+  expect(not BadgeShown() and not TipShown(), "vuelve a salir tras abrir Farmeo")
+end)
+
+test("Farmeo nuevo: el globo abre Farmeo; oculta en Opciones, nada", function()
+  local f = OpenMain()
+  expect(TipShown(), "no sale el globo")
+  f.farmTip:GetScript("OnClick")(f.farmTip)
+  RunTimers()
+  expect_eq(ES.db.lastPage, "farm", "el globo abre Farmeo")
+  expect(not TipShown() and not BadgeShown(), "siguen tras abrir Farmeo desde el globo")
+  -- Con la pestaña oculta en las opciones no se señala nada (y al volver a mostrarla, sí)
+  ES.db.farmTabSeen, ES.db.farmTipClosed = nil, nil
+  ES:SelectPage("home")
+  ES.Tabs.SetHidden("farm", true)
+  RunTimers()
+  expect(not TipShown() and not BadgeShown(), "se señala una pestaña oculta")
+  ES.Tabs.SetHidden("farm", false)
+  RunTimers()
+  expect(BadgeShown() and TipShown(), "no vuelve a salir al mostrar la pestaña")
+  -- Sin Farmeo (la copia del desarrollador con /cj farmeo off) no hay pestaña ni globo
+  ES:HideMainFrame()
+  ES.farmOn = false
+  no_error(ES.RefreshFarmTabNew, ES)
+end)
 
 -- La categoría Pestañas de las opciones -------------------------------------------
 local function TabsPage()
@@ -528,34 +571,6 @@ test("Escanear al abrir el addon desde la AH: selector en la Casa de Subastas, �
   expect_eq(ES:AHButtonScanMode(), "never", "el modo no cambia")
 end)
 
--- (choose-scan-stale-minutes) Bruno, 2026-12-11: a partir de cuántos minutos los precios
--- están viejos (el botón de la AH escanea en «Si hace falta»); 60 por defecto
-test("Precios viejos a partir de: deslizador en la Casa de Subastas, 60 min por defecto, en gris con «Siempre»", function()
-  ES:OpenOptions("auction")
-  RunTimers()
-  local row
-  for _, cb in ipairs(ES:OptionsWindow().checks) do if cb.option.key == "scanStaleMinutes" then row = cb end end
-  row = expect(row, "la opción no está en la ventana")
-  expect(row.isSlider, "no es un deslizador")
-  expect_eq(row.label:GetText(), ES.L["Precios viejos a partir de"], "nombre")
-  expect_eq(row.value:GetText(), string.format(ES.L["%d h"], 1), "valor por defecto")
-  -- 90 min (5.º escalón): se guarda; 60 de nuevo: no se guarda nada
-  local steps = ES.CommunityPrices.STALE_STEPS
-  local i90
-  for i, v in ipairs(steps) do if v == 90 then i90 = i end end
-  row.Set(i90)
-  expect_eq(ES.db.scanStaleMinutes, 90, "no se guarda 90")
-  expect_eq(ES.CommunityPrices.StaleSeconds(), 90 * 60, "el corte no cambia")
-  expect_eq(row.value:GetText(), string.format(ES.L["%d h %d min"], 1, 30), "texto de 90 min")
-  for i, v in ipairs(steps) do if v == 60 then row.Set(i) end end
-  expect_eq(ES.db.scanStaleMinutes, nil, "60 se guarda")
-  -- Con «Siempre» no cuenta: en gris
-  ES.db.ahButtonScan = "always"
-  no_error(row.Refresh)
-  expect(not row.option.enabled(), "con Siempre no sale en gris")
-  ES.db.ahButtonScan = nil
-end)
-
 -- Modo de escaneo (General): sus dos casillas, Auctionator y Crafter's Journal
 local function ScanMode()
   ES:OpenOptions("general")
@@ -761,4 +776,225 @@ test("parar de fabricar al llegar al tope: se quita en las opciones", function()
   cb:GetScript("OnClick")(cb)
   ReachCap()
   expect_eq(stopped, 2, "activada otra vez: para")
+end)
+
+-- Bruno (2026-12-12): «hide copper when there are golds», en todo el addon (ES.Money y
+-- ES.MoneyInline). Por defecto, como siempre
+test("ocultar el cobre cuando hay oro: activada por defecto, casilla en General y todo el dinero sin cobre desde 1 oro", function()
+  local function Plainish(s) return (tostring(s):gsub("|T[^|]*Copper[^|]*|t", "c"):gsub("|T[^|]*Silver[^|]*|t", "s"):gsub("|T[^|]*Gold[^|]*|t", "g"):gsub("%s+", "")) end
+  -- (Bruno: «me gusta tanto que la dejamos pulsada por defecto para todos»)
+  ES.db.hideCopper = nil -- (como en el juego: las pruebas arrancan con el cobre, ver Boot)
+  expect_eq(Plainish(ES.Money(123487)), "12g35s", "por defecto, sin cobre (redondeado a la plata)")
+  expect_eq(Plainish(ES.Money(-123487)), "-12g35s", "negativo")
+  expect_eq(Plainish(ES.MoneyInline(123487)), "12g35s", "dentro de un texto")
+  expect(Plainish(ES.Money(9987)):find("87c", 1, true), "menos de 1 oro, el cobre sigue: %s", Plainish(ES.Money(9987)))
+  ES:OpenOptions("general")
+  RunTimers()
+  local cb
+  for _, c in ipairs(ES:OptionsWindow().checks) do if c.option.key == "hideCopper" then cb = c end end
+  expect(cb and cb:GetChecked(), "falta la casilla en General, o no sale marcada")
+  cb:SetChecked(false)
+  cb:GetScript("OnClick")(cb)
+  expect_eq(ES.db.hideCopper, false, "guardada desactivada")
+  expect(Plainish(ES.Money(123487)):find("87c", 1, true), "desmarcada, vuelve el cobre: %s", Plainish(ES.Money(123487)))
+  cb:SetChecked(true)
+  cb:GetScript("OnClick")(cb)
+  expect(ES.db.hideCopper == nil, "marcada otra vez, vuelve al de por defecto")
+  expect_eq(Plainish(ES.Money(123487)), "12g35s", "marcada otra vez, sin cobre")
+end)
+
+-- Auditoría de las opciones (openspec audit-addon-options, Bruno 2026-12-12): los umbrales
+-- de TSM ya no salen (lo guardado se borra al migrar, si no quedaría sin poder deshacerse)
+test("auditoría: sin los deslizadores de TSM y sus umbrales guardados vuelven a los de por defecto", function()
+  for _, o in ipairs(ES.OPTIONS) do
+    expect(o.key ~= "tsmMinSold" and o.key ~= "tsmMinRate", "sigue la opción %s", o.key)
+  end
+  ES.db.tsmMinSold, ES.db.tsmMinRate = 5, 0
+  ES:MigrateWindowOptions()
+  expect(ES.db.tsmMinSold == nil and ES.db.tsmMinRate == nil, "la migración no borra los umbrales de TSM")
+  expect_eq(ES.Market.TSMMinSold(), ES.Market.TSM_MIN_SOLD, "vendidos al día, el de por defecto")
+  expect_eq(ES.Market.TSMMinRate(), ES.Market.TSM_MIN_RATE, "tasa, la de por defecto")
+end)
+
+-- (promote-app-in-addon) El aviso de la app bajo Escanear: sale sin la app, abre la ventana
+-- con la dirección de la descarga para copiarla, se esconde con su casilla o la opción y
+-- no sale si la app ya escribió sus datos (precios o farmeos de la comunidad)
+test("aviso de la app bajo Escanear: sin la app sale, copia la descarga y se puede quitar", function()
+  local savedPrices, savedCommunity = CraftersJournalPrices, CraftersJournalCommunity
+  local ok, err = pcall(function()
+    CraftersJournalPrices, CraftersJournalCommunity = nil, nil
+    local f = OpenMain()
+    local b = expect(f.appPromo, "no hay aviso de la app")
+    ES:UpdateLastScan()
+    expect(b:IsShown(), "sin la app, el aviso no sale")
+    expect_eq(b.text:GetText(), ES.L["Deja de escanear: usa la app de Crafter's Journal"], "texto del aviso")
+    -- Al pulsarlo: la dirección de la descarga, que no se puede editar
+    b:GetScript("OnEnter")(b)
+    b:GetScript("OnLeave")(b)
+    b:GetScript("OnClick")(b)
+    local d = CraftersJournalReportDialog
+    d:GetScript("OnShow")(d)
+    expect_eq(d.title:GetText(), ES.L["App de Crafter's Journal"], "título de la ventana")
+    expect_eq(d.box:GetText(), "https://crafterjournalforever.com/download", "la dirección de la descarga")
+    d.box:GetScript("OnTextChanged")(d.box, true)
+    expect_eq(d.box:GetText(), ES.APP_URL, "la dirección se puede editar")
+    expect(d.hide:IsShown(), "sin la casilla de no volver a mostrar")
+    -- Informar sigue con el Discord y sin la casilla
+    ES:ShowReportDialog()
+    d:GetScript("OnShow")(d)
+    expect_eq(d.box:GetText(), ES.DISCORD_URL, "Informar ya no enseña el Discord")
+    expect(not d.hide:IsShown(), "Informar con la casilla del aviso de la app")
+    -- La casilla lo esconde; la opción de General lo vuelve a enseñar
+    ES:ShowReportDialog("app")
+    d:GetScript("OnShow")(d)
+    d.hide:SetChecked(true)
+    d.hide:GetScript("OnClick")(d.hide)
+    expect_eq(ES.db.noAppPromo, true, "la casilla no se guarda")
+    expect(not b:IsShown(), "escondido y se sigue viendo")
+    d:Hide()
+    ES:OpenOptions("general")
+    RunTimers()
+    local cb = expect(CheckOf("noAppPromo"), "no está la opción en General")
+    cb:SetChecked(true)
+    cb:GetScript("OnClick")(cb)
+    expect_eq(ES.db.noAppPromo, nil, "la opción no lo vuelve a enseñar")
+    expect(b:IsShown(), "con la opción marcada no sale")
+    -- Con la app (sus datos en CraftersJournalData), nunca
+    CraftersJournalCommunity = { v = 1 }
+    ES:UpdateLastScan()
+    expect(not b:IsShown(), "con farmeos de la app sigue saliendo")
+    CraftersJournalCommunity = nil
+    CraftersJournalPrices = { v = 1, houses = {} }
+    ES:UpdateLastScan()
+    expect(not b:IsShown(), "con precios de la app sigue saliendo")
+  end)
+  CraftersJournalPrices, CraftersJournalCommunity = savedPrices, savedCommunity
+  if not ok then error(err, 0) end
+end)
+
+-- (app-hint-first-install) La misma línea encima del botón de la AH, donde se va a escanear
+test("aviso de la app encima del botón de la AH: sin la app sale y se va con la app o al ocultarlo", function()
+  local savedPrices, savedCommunity = CraftersJournalPrices, CraftersJournalCommunity
+  local ok, err = pcall(function()
+    CraftersJournalPrices, CraftersJournalCommunity = nil, nil
+    AuctionFrame:Show()
+    FireEvent("AUCTION_HOUSE_SHOW")
+    RunTimers()
+    local b = expect(ES.appPromoAH, "no hay aviso de la app junto al botón de la AH")
+    expect(b:GetParent() == CraftersJournalAHButton, "el aviso no va en el botón de la AH")
+    ES:UpdateAppPromo()
+    expect(b:IsShown(), "sin la app, el aviso de la AH no sale")
+    expect_eq(b.text:GetText(), ES.L["Deja de escanear: usa la app de Crafter's Journal"], "texto del aviso")
+    b:GetScript("OnClick")(b)
+    local d = CraftersJournalReportDialog
+    d:GetScript("OnShow")(d)
+    expect_eq(d.box:GetText(), "https://crafterjournalforever.com/download", "la dirección de la descarga")
+    d:Hide()
+    ES:SetAppPromoHidden(true)
+    expect(not b:IsShown(), "oculto y se sigue viendo")
+    ES:SetAppPromoHidden(false)
+    expect(b:IsShown(), "no vuelve al quitar el oculto")
+    CraftersJournalPrices = { v = 1, houses = {} }
+    ES:UpdateAppPromo()
+    expect(not b:IsShown(), "con la app sigue saliendo")
+  end)
+  CraftersJournalPrices, CraftersJournalCommunity = savedPrices, savedCommunity
+  if not ok then error(err, 0) end
+end)
+
+-- (add-coffee-link) La taza junto al Discord en /cj opciones: discreta (no abre nada sola),
+-- su tooltip y, al pulsarla, la ventana de copiar con el enlace de Buy Me a Coffee, sin la
+-- casilla del aviso de la app. Sus textos no hablan de membresía ni de pagos en ningún idioma
+test("taza de café junto al Discord: abre la ventana con el enlace para copiarlo", function()
+  local d = CraftersJournalReportDialog
+  if d then d:Hide() end
+  ES:OpenOptions("general")
+  RunTimers()
+  local w = ES:OptionsWindow()
+  local b = expect(w.coffeeButton, "no hay taza en la ventana de opciones")
+  expect(b:IsShown(), "la taza no se ve")
+  expect(b.icon and ES.COFFEE_ICON:find("Media\\Options\\Coffee$"), "la taza sin su icono (Media/Options/Coffee.tga)")
+  expect(not (d and d:IsShown()), "la ventana del enlace sale sola al abrir las opciones")
+  b:GetScript("OnEnter")(b)
+  b:GetScript("OnLeave")(b)
+  b:GetScript("OnClick")(b)
+  d = CraftersJournalReportDialog
+  d:GetScript("OnShow")(d)
+  expect_eq(d.title:GetText(), ES.L["Invítame a un café"], "título de la ventana")
+  expect_eq(d.box:GetText(), "https://buymeacoffee.com/brunobasas", "el enlace")
+  expect_eq(d.label:GetText(), ES.L["Enlace (Ctrl+C para copiar):"], "etiqueta del enlace")
+  d.box:GetScript("OnTextChanged")(d.box, true)
+  expect_eq(d.box:GetText(), ES.COFFEE_URL, "el enlace se puede editar")
+  expect(not d.hide:IsShown(), "con la casilla del aviso de la app")
+  -- El Discord sigue con lo suyo
+  ES:ShowReportDialog("join")
+  d:GetScript("OnShow")(d)
+  expect_eq(d.box:GetText(), ES.DISCORD_URL, "Unirse al Discord ya no enseña el Discord")
+  expect_eq(d.label:GetText(), ES.L["Discord (Ctrl+C para copiar):"], "etiqueta del Discord")
+  d:Hide()
+  local banned = { "membres", "member", "premium", "pago", "payment", "paid", "suscrip", "subscri", "abonn",
+    "mitglied", "zahl",
+    "\208\191\208\190\208\180\208\191\208\184\209\129", "\208\191\208\187\208\176\209\130" } -- (en ruso «suscrip» y «pag», con escapes: el test de glifos lee este archivo)
+  for _, key in ipairs({ "Invítame a un café", "¿Te es útil el addon? Copia el enlace y ábrelo en tu navegador.",
+      "Enlace (Ctrl+C para copiar):", "Clic: el enlace para copiarlo." }) do
+    for lang, loc in pairs(ES.Locales) do
+      local text = (lang == "es" and key or loc[key] or ""):lower()
+      for _, word in ipairs(banned) do
+        expect(not text:find(word, 1, true), "%s (%s) habla de «%s»", key, lang, word)
+      end
+    end
+  end
+end)
+
+-- (simplify-addon-options, Bruno 2026-12-18: «haz todos») Menos opciones: fuera las que ya
+-- no hacían nada o estaban repetidas; las tres confirmaciones de vender o comprar de golpe
+-- son una (noBulkConfirm); lo guardado de las quitadas se borra y deja de contar
+test("menos opciones: las quitadas no salen, lo guardado se borra y no cuenta", function()
+  local gone = { "noFarmZoneNotice", "noGoldBook", "noPostConfirm", "noOldPricesConfirm", "auctionHours",
+    "noSellAllConfirm", "noBuyAllConfirm", "noInventorySellConfirm", "batchCrafts", "scanStaleMinutes",
+    "noTsmDemand", "noAddonPrices", "investPriceMode" }
+  local keys = {}
+  for _, o in ipairs(ES.OPTIONS) do
+    keys[o.key] = o
+    expect(o.kind ~= "slider", "sigue un deslizador: %s", o.key)
+  end
+  for _, k in ipairs(gone) do expect(not keys[k], "sigue la opción %s", k) end
+  local bulk = expect(keys.noBulkConfirm, "no está «Confirmar antes de comprar o vender de golpe»")
+  expect_eq(bulk.cat, "vendor", "la confirmación de golpe, en Vendedor")
+  expect_eq(bulk.label, "Confirmar antes de comprar o vender de golpe", "nombre")
+  -- Lo guardado de las quitadas se borra al cargar
+  local saved = {}
+  for _, k in ipairs(gone) do saved[k] = ES.db[k] end
+  local savedBulk = ES.db.noBulkConfirm
+  local ok, err = pcall(function()
+    ES.db.noFarmZoneNotice, ES.db.noGoldBook, ES.db.noPostConfirm, ES.db.noOldPricesConfirm = true, true, true, true
+    ES.db.batchCrafts, ES.db.scanStaleMinutes, ES.db.noTsmDemand, ES.db.noAddonPrices = 20, 30, true, true
+    ES.db.noSellAllConfirm, ES.db.noBuyAllConfirm, ES.db.noInventorySellConfirm, ES.db.noBulkConfirm = true, true, true, nil
+    ES:MigrateWindowOptions()
+    for _, k in ipairs({ "noFarmZoneNotice", "noGoldBook", "noPostConfirm", "noOldPricesConfirm", "batchCrafts",
+      "scanStaleMinutes", "noTsmDemand", "noAddonPrices", "noSellAllConfirm", "noBuyAllConfirm", "noInventorySellConfirm" }) do
+      expect_eq(ES.db[k], nil, k .. " guardada no se borra")
+    end
+    expect_eq(ES.db.noBulkConfirm, true, "con las tres apagadas, la de golpe apagada")
+    -- Con una sola apagada, se sigue preguntando
+    ES.db.noBulkConfirm, ES.db.noSellAllConfirm = nil, true
+    ES:MigrateWindowOptions()
+    expect_eq(ES.db.noBulkConfirm, nil, "con una sola apagada, deja de preguntar en las tres")
+    -- Y aunque quede algo guardado, ya no cuenta
+    ES.db.batchCrafts, ES.db.scanStaleMinutes = 20, 30
+    expect_eq(ES.Planner.BatchCrafts(), ES.Planner.BATCH_CRAFTS, "el tamaño de la tanda guardado cuenta")
+    expect_eq(ES.CommunityPrices.StaleSeconds(), ES.CommunityPrices.STALE_MINUTES * 60, "el corte de precios viejos guardado cuenta")
+    ES.db.noGoldBook = true
+    expect(ES.GoldBook.Enabled(), "el historial de oro se apaga con lo guardado")
+    local savedTSM = TSM_API
+    TSM_API = { GetCustomPriceValue = function() return 100 end }
+    ES.db.noTsmDemand, ES.db.noAddonPrices = true, true
+    local tsmOn, price = ES.Market.TSMOn(), ES.Market:AddonPrice(2589)
+    TSM_API = savedTSM
+    expect(tsmOn, "la demanda de TSM se apaga con lo guardado")
+    expect(price, "los precios de TSM se apagan con lo guardado")
+  end)
+  for _, k in ipairs(gone) do ES.db[k] = saved[k] end
+  ES.db.noBulkConfirm = savedBulk
+  if not ok then error(err, 0) end
 end)

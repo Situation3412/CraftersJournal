@@ -1,5 +1,48 @@
 # Crafter's Journal
 
+## 0.79.0
+
+- **New Farming tab.** Press "Let's farm!" and a small panel records your farming session: mob loot, mining, herbalism, skinning, fishing, pickpocketing, chests and money, with the value of everything at the addon's prices and your gold per hour. The first time you open the tab the panel opens by itself with a hint on where to start, and its "?" explains how it works. A bar shows how many minutes are left until the session reaches a full hour. "My farms" lists your zones and activities with their time and gold per hour, and your saved sessions (you can delete them). A notice when you enter a farming zone can be turned off in /cj options. Until you open it for the first time, its tab carries a NEW label and a bubble next to it points it out. Containers you loot while farming (Mithril Bound Trunk, clams, crates) count for what they hold on average, not 0: their tooltip shows what they usually hold. While you farm, the panel (also with /cj farm) shows your gold per hour, mobs killed, items and total. It works inside dungeons too, where it also counts your resets and instances in the last hour. Each spot shows mobs killed per hour, and its map marks where you killed in each run.
+
+- **Export your route.** With a route calculated on a profession page, the new Export button in the header gives you a link to open that same route in your browser, outside the game, with the same steps and costs as in the addon. The link lasts 7 days. The button can be hidden from its window or in /cj options.
+
+- **Make money counts what you really get.** Profit is now worked out selling over 24 h at the item's usual price (with the 24 h deposit), not at the cheapest auction of the moment, and a line warns when the margin is thin. Only recipes that make money both today and normally go into the batch; the rest are listed below it. When buying the batch's materials, the addon won't pay more than a set price: if the cheap ones are gone, it crafts fewer. When posting, it checks the current price and asks what to do if you've been undercut. The header shows the batch profit in large figures, each line has a small bar with its share, and a started batch shows its three steps: Buy, Craft, Post. (Discord)
+
+- **Selling from your bags at today's price.** In the window that posts from your bags and in the Inventory tab, the first click looks up the lowest price on the Auction House right now and tells you in the chat; the second posts at that price. Before, items went up at the price of an old scan and could sell for much less than expected. (Discord) The window that posts from your bags now lets you pick the auction duration (Auto, 2 h, 8 h or 24 h; it's remembered and also used by the Inventory tab and routes), and a small note below it says where to get back items you right-clicked to never sell.
+
+- **Leftovers at the end of a route.** When a route is completed, Profit has a "Left over from the route" section with each material you still carry, where to sell it and its value, and the route has a row that takes you there.
+
+- **Route fixes and tweaks.**
+  - "Recipes removed from the route" is now the first row, so it's easy to find, and restoring a recipe from it recalculates the route again.
+  - Buying only part of a step ("Buy 4× Runecloth", buying 1) no longer skips the step: it keeps asking for the rest.
+  - "Craft N×" rows for intermediates say what buying them ready-made would cost.
+  - The "Fewer crafts" icon is gone: turning off green recipes also favours fewer, faster crafts. "Limited stock" is greyed out while vendor recipes are off.
+  - The extra counted for bad luck on green recipes now uses their real net cost, so a few routes are cheaper.
+  - The buy level (Safe or Medium) is now only in /cj options, Shopping list; Route and Materials show only how you buy (by stage, by trip or the whole route).
+  - Without the profession, the header says "Not learned" instead of pushing the target box out of place.
+  - Shorter texts on rows in Route, Materials and Profit, with the details in their tooltips, so nothing is cut off.
+  - Feast of Winter Veil vendors (Khole Jinglepocket, Wulmort Jinglepocket and the Smokywood Pastures stalls) only count during the festival, from 15 December to 2 January: before, the Cooking route could keep sending you to Khole for Recipe: Gingerbread Cookie when he isn't there. (Discord)
+
+- **Routes count Working Overtime.** If you have Working Overtime in the Legacy tree, routes now count it as a multiplier on the skill-up chance (×1.04 per rank, ×1.20 at 5/5), as players measured it, so they ask for fewer crafts. (Thanks to joshdurham, GitHub)
+
+- **The Shopping list uses your latest prices.** What's left to buy on the Auction House is priced with your latest scan, not the price from when the list was made; the tooltip shows the old price and prices that went up a lot are in orange.
+
+- **Recipe cards.** "Show on map" for a recipe that drops from a mob now marks the nearest spot where that mob spawns (it used to say none of your faction was near). When some materials have no price, the card shows the cost of the rest and which ones are missing.
+
+- **No copper when there's gold.** New option in /cj options, General, on by default: amounts of 1 gold or more are rounded to the silver everywhere in the addon.
+
+- **Buy me a coffee.** A small cup next to "Join our Discord" in /cj options gives you the link, if you'd like to support the addon.
+
+- **Your gold history.** The addon now keeps a daily history of each character's gold: the balance of each day and what you earn and spend by category (Auction House, mail, vendors, repairs, trainers, flights, trades, loot, quests). It keeps the last 120 days.
+
+- **No more cut-off texts.** Buttons grow to fit their text in every language (confirmations, Start route, the farming panel), the farm "What drops" table has room for figures like 123/h and 14g 47s/h, and several German, French and Russian texts are shorter so they fit.
+
+- **Fewer options.** /cj options is shorter and only keeps what you'd really change. Posting no longer asks "Post N × X?" or warns about old prices: the first click already checks the Auction House price and the second posts. The auction duration is chosen in the window that posts from your bags. The green-recipe batch size (50), "Prices are old after" (6 h), the TSM demand and the Auctionator or TSM prices (always used when installed) and "Keep a gold history" are gone. The three confirmations for Sell all, Buy all and selling from the Inventory tab are now one: "Confirm before buying or selling in bulk". When you log an investment, the price box remembers whether you last typed the total or the unit price.
+
+- **No more Lua error with vendors in raids and dungeons.** Talking to a vendor or a trainer inside an instance (like the repair bot in Hyjal Summit) gave "attempt to index local 'guid' (a secret string value)". Fixed.
+
+- **Horde routes no longer send you to Dalaran.** The Tailoring route of a Horde character went to Norvin Alderman in Dalaran (Alterac Mountains) for Pattern: Azure Silk Cloak, but Dalaran only serves the Alliance. Every vendor in Dalaran now counts as Alliance only, so Horde routes buy that pattern from Jun'ha in Hammerfall. (Discord)
+
 ## 0.78.0
 
 - **Recipes from the latest WoW Forever patches.** The 9 December patch made 191 reputation recipes cheaper (Tailoring, Leatherworking, Blacksmithing, Enchanting and Engineering; the Runecloth Bag no longer needs dyes), and the 11 December hotfix lowered the herbs of 26 Alchemy recipes (flasks, elixirs, Major and Superior Mana Potion, Mighty Rage Potion...) and swapped Imbued Vial for Crystal Vial in 4 of them. Routes, Make money, Patterns and Favor now use the new reagents. Also fixed from earlier notes: SAF-T Tabs and SAF-T Copper Bomb need Linen Cloth, Skywall Souffle and Pincer Bites use Mild Spices, and Lich's Index Finger, Golem Heart, Maker's Spark, Essence of Anarchy, Undeath Engine and Bottled Screams sell to vendors for 50 s.

@@ -92,6 +92,23 @@ test("inglés: el mismo formato que el texto en español", function()
   expect(#bad == 0, "%d traducciones con otros %%s/%%d/colores que el original:\n    %s", #bad, table.concat(Sorted(bad), "\n    "):sub(1, 1500))
 end, { boot = false })
 
+-- La lista de AddOns del juego enseña la descripción del .toc (## Notes) en el idioma del
+-- cliente (## Notes-deDE...). Sin la suya, un jugador con el juego en alemán la ve en
+-- inglés y cree que el addon no está en alemán (pasó con alemán y francés)
+test(".toc: la descripción de la lista de AddOns en cada idioma del addon", function()
+  local toc = ReadFile("CraftersJournal.toc")
+  local en = toc:match("\n## Notes: ([^\r\n]+)")
+  expect(en, "el .toc no tiene ## Notes")
+  local missing = {}
+  for _, l in ipairs(ES.LANGS) do
+    if l.client ~= "enUS" then
+      local notes = toc:match("\n## Notes%-" .. l.client .. ": ([^\r\n]+)")
+      if not notes or notes == en then missing[#missing + 1] = l.client end
+    end
+  end
+  expect(#missing == 0, "sin ## Notes-<idioma> (o igual que la inglesa) en el .toc: %s", table.concat(missing, ", "))
+end, { boot = false })
+
 test("nombres de los datos: de recetas que existen y sin vacíos", function()
   local recipes = {}
   -- (también la fundición de Minería, Data/Mining.lua)

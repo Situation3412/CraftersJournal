@@ -149,7 +149,7 @@ local function DecodeExport(code)
   return { prof = f[1], from = tonumber(f[2]), to = tonumber(f[3]), side = f[4], class = f[5], region = f[6], ah = f[7],
     choice = choice, via = via, at = tonumber(f[10]), known = known, bags = bags, knownText = f[11], bagsText = f[12],
     scanAt = tonumber(f[13]), prices = DecodePrices(f[14] or ""), pricesText = f[14], have = have,
-    nfields = #f, text = text }
+    cap = tonumber(f[16]), nfields = #f, text = text }
 end
 
 test("Exportar: el código rehace la misma ruta con el motor de la web", function()
@@ -252,6 +252,45 @@ test("Exportar: con tus recetas sabidas y lo de tus bolsas, la web da la misma r
   local old = Web(false)
   expect(old.net ~= a.net, "sin recetas sabidas ni bolsas la web ya daba lo mismo: la prueba no prueba nada")
   note("addon %d · web %d · web sin recetas, bolsas ni precios %d · código de %d caracteres", a.net, b.net, old.net, #code)
+end, { state = "scan" })
+
+-- export-route-rank-cap (Bruno, 2026-12-14): Cocina 150-300 en el juego empieza por «Entrenar
+-- Experto» (libro del vendedor, 1 o) y en la web no salía: el código no llevaba tu tope real
+-- (150, con Oficial) y la web suponía entrenado el rango que cubre tu nivel (Experto), así que
+-- se saltaba su paso y la ruta salía 1 o más barata
+test("Exportar: el código lleva tu tope y la web pide el mismo rango (Cocina a 150: Experto)", function()
+  local plan = ES.Planner:Plan(ES.Data.Cooking, ES:PlanOptions("Cooking", 150, 300, 150))
+  local wants = false
+  for _, rk in ipairs(plan.ranks or {}) do wants = wants or rk.cap == 225 end
+  expect(wants, "la ruta del addon no pide Experto: la prueba no prueba nada")
+  local code = expect(ES.RouteExport.Encode("Cooking", plan, { faction = "Alliance", class = "", region = "eu", ah = "" }), "sin código")
+  local r = DecodeExport(code)
+  expect_eq(r.nfields, 16, "campos (el tope, el 16)")
+  expect_eq(r.cap, 150, "tope en el código")
+  -- La web (server/src/routes/routes.tsx, sharedPlan): el tope del código va en options.cap
+  local function Web(cap)
+    local engine = Engine.New(Read)
+    engine.SetContext({ faction = "Alliance", level = 60, now = NOW,
+      scan = { time = r.scanAt or NOW, items = r.prices }, known = r.known })
+    return engine.Summary(engine.Plan("Cooking", 150, 300, { forced = r.choice, via = r.via, cap = cap }))
+  end
+  local a, b, old = Engine.New(Read).Summary(plan), Web(r.cap), Web(nil)
+  expect_eq(#b.ranks, #a.ranks, "rangos")
+  for i, rk in ipairs(a.ranks) do
+    expect_eq(b.ranks[i].cap, rk.cap, "tope del rango " .. i)
+    expect_eq(b.ranks[i].fee, rk.fee, "precio del rango " .. i)
+    expect_eq(b.ranks[i].skill, rk.skill, "nivel del rango " .. i)
+    expect_eq(b.ranks[i].level, rk.level, "nivel de personaje del rango " .. i)
+  end
+  expect_eq(b.fees, a.fees, "instructor")
+  expect_eq(a.ranks[#a.ranks].level, 35, "Artesano pide nivel 35 (la web lo enseña)")
+  -- Sin el tope (lo de antes) la web no pedía Experto
+  expect(#old.ranks < #a.ranks, "sin el tope la web ya pedía Experto: la prueba no prueba nada")
+  -- Sin tope conocido el código acaba como antes
+  local plain = PlanRoute("Tailoring", 1, 300)
+  expect(plain.ctx.opts.cap == nil, "la ruta de prueba tiene tope")
+  expect(DecodeExport(ES.RouteExport.Encode("Tailoring", plain, { faction = "Alliance", class = "", region = "eu", ah = "" })).nfields <= 15, "sin tope, campo de más")
+  note("addon %d rangos · web %d · web sin tope %d", #a.ranks, #b.ranks, #old.ranks)
 end, { state = "scan" })
 
 -- El código de la ruta de ejemplo: la prueba del servidor (test/engine.test.ts) lo lee y

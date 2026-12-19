@@ -278,6 +278,43 @@ test("cambiar de modo con la ruta empezada cambia la fila del intermedio", funct
   expect_eq(Row(), r.row, "otra vez por tramos")
 end, { state = "scan" })
 
+-- Puntos que la ruta deja de ganar con un intermedio que fabrica luego, ya en gris
+-- (openspec route-intermediate-points). Jugador de Forever, 2026-12-17: Sastrería
+-- 143-170 Azure Silk Cloak y a 170 «fabrica 89 Bolt of Mageweave», que hasta 150 aún
+-- daban puntos. Por cada intermedio de plan.crafted (de esta profesión, que da puntos):
+-- los niveles de su tramo de color (desde que se aprende hasta el gris o hasta que se
+-- fabrica) que la ruta sube con otra receta y que esas fabricaciones habrían cubierto.
+-- Devuelve { { name, points, made, from, id, winFrom, winTo } }
+local function MissedIntermediatePoints(prof, plan, from, to)
+  local opts = ES:PlanOptions(prof, from, to)
+  local at = {}
+  for _, st in ipairs(plan.steps or {}) do for s = st.from, st.to - 1 do at[s] = st.id end end
+  local out = {}
+  for _, c in ipairs(plan.crafted or {}) do
+    local r = c.recipe
+    if r and r.id and not c.prof and not r.intermediate and not r.conversion and r.t and ES.Data[prof].recipes[r.id] then
+      local learn = math.max(from, ES.Planner.LearnSkill(r, opts) or r.train or 1)
+      local made = ES.Planner.CraftedTotal(c) / ((r.out and r.out[2]) or 1)
+      local crafts, n = 0, 0
+      local last = math.min(r.t[4], c.from or r.t[4], plan.reached or to)
+      for s = learn, last - 1 do
+        local p = ES.Planner.Chance(r.t, s)
+        if at[s] and at[s] ~= r.id and p > 0 then
+          crafts = crafts + 1 / p
+          if crafts > made then break end
+          n = n + 1
+        end
+      end
+      if n > 0 then
+        out[#out + 1] = { name = r.nameEN or r.name, points = n, made = math.floor(made), from = c.from, id = r.id,
+          winFrom = learn, winTo = last }
+      end
+    end
+  end
+  return out
+end
+ROUTE_MISSED_POINTS = MissedIntermediatePoints -- (pruebas sueltas)
+
 -- Rutas de 1 a 300 de cada profesión, e instantánea ------------------------------
 
 for _, prof in ipairs({ "Alchemy", "Blacksmithing", "Enchanting", "Engineering", "Leatherworking", "Tailoring", "Cooking", "FirstAid" }) do
@@ -298,6 +335,31 @@ for _, prof in ipairs({ "Alchemy", "Blacksmithing", "Enchanting", "Engineering",
     budget("millones de instrucciones 1-300 " .. prof, math.floor(ticks / 100 + 0.5) / 10, 0.15, 2)
     note("%.1f s de CPU (solo informativo: depende del equipo y de la carga)", cpu)
     local bad = RouteProblems(prof, plan, 1, 300)
+    -- Un intermedio que se fabrica luego en gris y que antes daba puntos: la misma ruta
+    -- con un paso de su receta en su tramo de color no puede salir más barata y con
+    -- menos fabricaciones (openspec route-intermediate-points). Si sale más cara, dejarlo
+    -- para después es lo bueno (los Solid Blasting Powder de Ingeniería en verde)
+    local function Crafts(p)
+      local n = 0
+      for _, st in ipairs(p.steps) do n = n + st.crafts + (st.aheadCrafts or 0) end
+      for _, c in ipairs(p.crafted or {}) do n = n + c.quantity end
+      return n
+    end
+    for _, m in ipairs(MissedIntermediatePoints(prof, plan, 1, 300)) do
+      if m.points >= 3 then
+        local o = ES:PlanOptions(prof, 1, 300)
+        o.forced, o.via = {}, plan.ctx.via
+        for s, id in pairs(plan.choice) do o.forced[s] = id end
+        for s = m.winFrom, m.winTo - 1 do o.forced[s] = m.id end
+        local alt = ES.Planner:Plan(ES.Data[prof], o)
+        note("%s %d-%d: %d puntos; con su paso %+.0f cobre y %+.0f fabricaciones", m.name, m.winFrom, m.winTo, m.points,
+          alt.net - plan.net, Crafts(alt) - Crafts(plan))
+        if alt.reached >= plan.reached and alt.net < plan.net - 100 and Crafts(alt) <= Crafts(plan) then
+          bad[#bad + 1] = string.format("%s: %d puntos que daba a %d-%d y se fabrican %d ya en gris a %s (con su paso, %.0f cobre menos)",
+            m.name, m.points, m.winFrom, m.winTo, m.made, tostring(m.from), plan.net - alt.net)
+        end
+      end
+    end
     note("%d pasos, llega a %s, total %.0f cobre%s", #plan.steps, tostring(plan.reached), plan.net,
       (plan.reached or 0) < 300 and (" · se para: " .. tostring(plan.why or plan.stuck or (plan.missingPrice and "falta precio de " .. tostring(next(plan.missingPrice))) or "info pendiente")) or "")
     expect(#bad == 0, "%s:\n    %s", prof, table.concat(bad, "\n    "))
@@ -442,9 +504,16 @@ test("sin recetas de vendedor: Azure Silk Cloak sale de la AH y el tooltip dice 
   tip = table.concat(TOOLTIP, "\n")
   expect(tip:find(ES.L["Ahora no cambia nada: las recetas de vendedor están desactivadas."], 1, true),
     "el icono de stock limitado no dice que ahora no cambia nada:\n    %s", tip)
+  -- (Bruno: en gris y sin clic mientras no cambia nada)
+  expect(lim.disabled, "con las recetas de vendedor desactivadas, el icono de stock limitado no sale en gris")
+  local limBefore = ES.db.prof.Tailoring.noLimited
+  lim:GetScript("OnClick")(lim)
+  expect_eq(ES.db.prof.Tailoring.noLimited, limBefore, "en gris, el clic cambia el icono de stock limitado")
+  expect(not tip:find(ES.L["Pulsa para cambiarlo."], 1, true), "en gris, el tooltip dice que se puede pulsar")
   b:GetScript("OnClick")(b)
   RunTimers()
   expect_eq(ES.db.prof.Tailoring.noVendors, nil, "el segundo clic no lo vuelve a activar")
+  expect(not lim.disabled, "con las recetas de vendedor activadas, el icono de stock limitado sigue en gris")
   expect_eq(ES:StableRouteKey("Tailoring", 1, 300, 300), key, "activado, la clave de siempre")
 end)
 
@@ -3010,4 +3079,177 @@ test("un material que pide estación no se fabrica en la ruta: se compra", funct
   expect(Without(VIRIDIAN, 2248, function() return Crafts("Tailoring", DYE) end),
     "sin la estación, el sastre alquimista no fabrica Viridian Dye: la prueba no prueba nada")
   expect(not Crafts("Tailoring", DYE), "el sastre alquimista fabrica Viridian Dye, que pide el Fermenter")
+end, { state = "scan" })
+
+-- Bruno (captura de Herrería sin aprender): «Level 1 (not learned)» empujaba la casilla
+-- del objetivo debajo de los iconos de filtro. Sin la profesión, «No la tienes» en lugar
+-- del nivel (más corto que «Nivel 1»... + «(no la tienes)»)
+test("profesión sin aprender: la cabecera dice «No la tienes» en lugar del nivel, sin alargarse", function()
+  SKILLS[ES.Data.Blacksmithing.skillLine] = nil
+  OpenPage("Blacksmithing")
+  local page = expect(ProfessionPage("Blacksmithing"), "falta la página de Herrería")
+  ES:DetectSkill(page)
+  local text = tostring(page.levelText:GetText())
+  local want = string.format(ES.L["%sNo la tienes|r   %sObjetivo:|r"], "", "")
+  expect(text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") == want:gsub("|r", ""), "la cabecera dice «%s»", text)
+  local learned = string.format(ES.L["Nivel %s%d|r%s   %sObjetivo:|r"], "", 1, "", ""):gsub("|r", "")
+  expect(#text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") <= #learned + 6, "sin la profesión la cabecera es más larga que con ella: «%s»", text)
+end)
+
+-- openspec restore-excluded-refresh: al recuperar las recetas quitadas (fila de arriba de
+-- la Ruta), la búsqueda parte de la ruta de antes de quitarlas. Partía de la ruta sin la
+-- receta y, como se queda con la que ya tenías salvo que haya otra claramente mejor, la
+-- ruta no cambiaba (Bruno: «lo recupero con la fila de deshacer y la ruta no se refresca»)
+test("recuperar recetas quitadas: la ruta se rehace desde la de antes de quitarlas", function()
+  Boot("scan")
+  SKILLS[ES.Data.Tailoring.skillLine] = { 150, 300 }
+  OpenPage("Tailoring")
+  local page = ProfessionPage("Tailoring")
+  page.toBox._text = "225"
+  page.toBox._scripts.OnEnterPressed(page.toBox)
+  RunTimers()
+  local first = page.plan.steps[1].id
+  -- La ✕ del primer paso
+  local skip
+  for _, l in ipairs(page.lines) do if l.onSkip and l.stepRecipe == first then skip = l end end
+  expect(skip, "el primer paso no tiene la X de quitar")
+  skip.onSkip()
+  RunTimers()
+  expect(page.plan.steps[1].id ~= first, "la receta quitada sigue de primer paso")
+  -- La fila de recuperarlas: lo que recibe la búsqueda
+  local restore
+  for _, l in ipairs(page.lines) do if l.excludedRow then restore = l end end
+  expect(restore, "falta la fila de recetas quitadas")
+  local hint
+  local orig = ES.PlanOptions
+  ES.PlanOptions = function(self, ...)
+    local o = orig(self, ...)
+    hint = hint or o.hint or false
+    return o
+  end
+  ES:InvalidatePlan("Tailoring") -- (como en el juego, sin la ruta de antes en la caché)
+  restore.onClick()
+  RunTimers()
+  ES.PlanOptions = orig
+  local used = false
+  for _, id in pairs(hint and hint.choice or {}) do if id == first then used = true end end
+  expect(hint == false or used, "la búsqueda parte de la ruta sin la receta recuperada")
+  expect_eq(page.plan.steps[1].id, first, "primer paso tras recuperarla")
+end, { boot = false })
+
+-- openspec row-text-cuts y buy-made-hint: la fila «Fabrica N× Bolt» dice cuántas y lo que
+-- tienes, sin el porqué ni el margen (al tooltip; se cortaba: «no materials: keep going
+-- with the step, they're bought with the next batch · 208 in total (48 extra) · you have
+-- 32 · |…»). Y la X de la fila dice que es comprarlo hecho y cuánto más caro sale
+test("fila de fabricar un intermedio: corta, y la X dice comprarlo hecho y cuánto más caro", function()
+  Boot("scan")
+  local page = StartRoute("Tailoring", 120, 150)
+  local plan = LearnRouteRecipes("Tailoring")
+  ES:SelectProfessionView(page, "route")
+  RunTimers()
+  local c = expect(plan.crafted[1], "la ruta de prueba no fabrica intermedios")
+  BAGS[c.itemID] = 3
+  ES:RenderPlan(page)
+  local row
+  for _, l in ipairs(page.lines) do if l.item == c.itemID and l.stepRecipe then row = l end end
+  expect(row, "no hay fila de fabricar el intermedio")
+  local sub = Plain(row.sub)
+  note("%s · %s", Plain(row.title), sub)
+  local letters = #(sub:gsub("|T.-|t", "--"):gsub("[\128-\191]", ""))
+  expect(letters <= 60, "la fila sigue larga (%d letras): %s", letters, sub)
+  expect(sub:find(string.format(ES.L["%d en total · tienes %d"], c.quantity or 0, 3), 1, true) or sub:find(ES.L["tienes"] or "tienes", 1, true),
+    "la fila no dice lo que tienes: %s", sub)
+  expect(not sub:find("pasos siguientes", 1, true) and not sub:find("margen", 1, true), "la fila sigue con el porqué o el margen: %s", sub)
+  -- La X: comprarlo hecho, con lo que cuesta de más
+  if row.onSkip then
+    expect_eq(row.skipTitle, ES.L["Comprarlo hecho"], "título de la X")
+    expect(row.extraBuy ~= nil, "la X no sabe cuánto más caro sale comprarlo hecho")
+    note("comprarlo hecho: ~%s más", ES.Money(row.extraBuy or 0))
+    ResetTooltip()
+    row.tooltip(CreateFrame("Frame"))
+    local tip = Plain(table.concat(TOOLTIP, "\n"))
+    expect(tip:find(Plain(ES.L["%s a la derecha: comprarlo hecho, ~%s más caro."]):match("^%%s (.-),"), 1, true)
+      or tip:find(Plain(ES.L["%s a la derecha: comprarlo hecho en vez de fabricarlo."]):match("^%%s (.-) en"), 1, true),
+      "el tooltip de la fila no dice qué hace la X:\n    %s", tip)
+  end
+end, { boot = false })
+
+-- openspec green-risk-net: en verde, cada fabricación de más por mala suerte cuenta lo que
+-- cuesta de verdad (materiales menos venta al vendedor) más 20s de su tiempo, nunca más
+-- que los materiales. Bruno, Sastrería 291-295: Wizardweave Robe a ~3g de materiales y
+-- 1g 11s neto; el recargo con los 3g hacía ganar una ruta ~6g más cara
+test("recargo de mala suerte en verde: con el coste neto y su tiempo; sin verdes, los materiales", function()
+  local P = ES.Planner
+  local cost, value, crafts = 30000, 18900, 1 -- (3g de materiales, 1g 89s al vendedor)
+  expect_eq(P.RiskUnit(cost, value, crafts, {}), 11100 + P.RISK_CRAFT_COST, "Wizardweave Robe (neto + su tiempo)")
+  expect_eq(P.RiskUnit(cost, value, crafts, { noGreen = true }), cost, "sin verdes: los materiales, para evitarlas")
+  -- Barata que se vende casi por lo que cuesta: nunca más que los materiales
+  expect_eq(P.RiskUnit(500, 450, 1, {}), 500, "receta barata")
+end, { boot = false })
+
+-- Discord (JoyToxin, 13 dic 2026): «It keeps telling me to journey to Khole Jinglepocket».
+-- Khole (Smokywood Pastures, Stormwind) solo está durante el Festival de Invierno (en
+-- Forever, del 15 de diciembre al 2 de enero) y vende Recipe: Gingerbread Cookie. Fuera
+-- de la fiesta la ruta de Cocina mandaba a comprarla a un vendedor que no está
+local GINGERBREAD, KHOLE = 21143, 13435
+
+local function UsesGingerbread(plan)
+  for _, s in ipairs(plan.steps) do if s.id == GINGERBREAD then return true end end
+end
+
+local function CalendarDay(month, day)
+  C_DateAndTime = { GetCurrentCalendarTime = function() return { year = 2026, month = month, monthDay = day } end }
+end
+
+test("Festival de Invierno: fuera de la fiesta la ruta no manda a Khole Jinglepocket", function()
+  local WP = ES.Waypoints
+  local r = expect(ES.Data.Cooking.recipes[GINGERBREAD], "falta Gingerbread Cookie en los datos")
+  SetPrice(17194, 1) -- Holiday Spices
+  SetPrice(6889, 1)  -- Small Egg
+  local prices = ES.db.scans[ES:RealmKey()].items
+  -- En la fiesta, la receta se compra a Khole y la ruta la usa (la prueba mira algo)
+  CalendarDay(12, 20)
+  local src = WP.RecipeSource(r, prices)
+  local sellers = table.concat(src.vendors, ",")
+  expect(sellers:find(tostring(KHOLE), 1, true), "en la fiesta, Khole no vende Recipe: Gingerbread Cookie (%s)", sellers)
+  expect(UsesGingerbread(PlanRoute("Cooking", 1, 60)), "en la fiesta y con todo barato, la ruta de Cocina 1-60 no usa Gingerbread Cookie: la prueba no prueba nada")
+  -- Antes del 15 de diciembre (el aviso) y después del 2 de enero, no está
+  for _, d in ipairs({ { 12, 13 }, { 1, 3 }, { 7, 1 } }) do
+    CalendarDay(d[1], d[2])
+    src = WP.RecipeSource(r, prices)
+    expect(not src.vendors[1], "el %d/%d la receta aún tiene vendedores: %s", d[2], d[1], table.concat(src.vendors, ","))
+    expect(not UsesGingerbread(PlanRoute("Cooking", 1, 60)), "el %d/%d la ruta de Cocina usa Gingerbread Cookie (Khole no está)", d[2], d[1])
+    expect(not WP.Nearest({ KHOLE }), "el %d/%d Khole sale como destino", d[2], d[1])
+  end
+  -- El 2 de enero aún está
+  CalendarDay(1, 2)
+  expect(WP.RecipeSource(r, prices).vendors[1], "el 2 de enero la receta ya no tiene vendedores")
+end, { state = "scan" })
+
+-- openspec route-intermediate-points. Sastrería en Forever con la seda barata frente al
+-- Mageweave (la captura del jugador: 143-170 Azure Silk Cloak y a 170 «Craft 89× Bolt of
+-- Mageweave»): los bolts que piden las Black Mageweave Leggings se fabricaban en gris a
+-- 170, cuando a 143-150 aún daban puntos. El recargo de mala suerte en verde contaba cada
+-- bolt de más como perdido, y la ruta los necesita todos después
+test("Sastrería: los Bolt of Mageweave que pide la ruta dan sus puntos antes de 150", function()
+  SetPrice(4338, 388) -- Mageweave Cloth
+  SetPrice(4339, 2049) -- Bolt of Mageweave
+  SetPrice(4306, 220) -- Silk Cloth
+  SetPrice(4305, 900) -- Bolt of Silk Cloth
+  ES.Earn:Clear()
+  local plan = PlanRoute("Tailoring", 143, 225)
+  local R = ES.Data.Tailoring.recipes
+  local steps = {}
+  for _, st in ipairs(plan.steps) do steps[#steps + 1] = string.format("%d-%d %s", st.from, st.to, R[st.id].nameEN or R[st.id].name) end
+  note("%s", table.concat(steps, " · "))
+  local bolt
+  for _, st in ipairs(plan.steps) do if st.id == 3865 then bolt = st end end
+  local later = 0
+  for _, c in ipairs(plan.crafted or {}) do if c.itemID == 4339 then later = ES.Planner.CraftedTotal(c) end end
+  expect(later > 0, "la ruta ya no fabrica Bolt of Mageweave: la prueba no prueba nada")
+  bolt = expect(bolt, "sin paso de Bolt of Mageweave y fabrica %d luego, en gris", later)
+  expect(bolt.to >= 150, "el paso de Bolt of Mageweave acaba a %d (gris a 150)", bolt.to)
+  local missed = MissedIntermediatePoints("Tailoring", plan, 143, 225)
+  for _, m in ipairs(missed) do note("%s: %d puntos perdidos", m.name, m.points) end
+  expect_eq(#missed, 0, "intermedios con puntos perdidos")
 end, { state = "scan" })

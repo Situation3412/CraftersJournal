@@ -22,8 +22,22 @@ local L = ES.L
 --               objetos de la ruta (Export.Prices; la escalera, hasta lo que compra la ruta):
 --               la web calcula con ellos, no con su último escaneo, y la ruta sale idéntica
 --   llevas:     "objeto:unidades" lo que llevas ahora de los objetos de la ruta (Export.Have)
+--   tope:       el tope real de tu profesión cuando se calculó (opts.cap: 150 con Oficial).
+--               Sin él la web suponía entrenado el rango que cubre tu nivel (a 150, Experto)
+--               y se saltaba su paso y su precio (export-route-rank-cap). Opcional
+--   opciones:   letras de los iconos de la ruta que cambian de dónde sale cada receta o qué
+--               se fabrica (Export.Flags): q sin misiones, l sin stock limitado, v sin recetas
+--               de vendedor, a sin recetas de la AH, g sin verdes (menos fabricaciones), f con
+--               Merchant's Favor, n AH neutral (export-route-parity). Opcional
+--   reputación: "facción:nivel,…" tu reputación con las facciones de las recetas de la
+--               profesión, si no es neutral (Export.Reps): la web cobraba 0 la receta que pide
+--               reputación y elegía otros materiales. Opcional
+--   misiones:   "misión,…,uReceta" las misiones hechas de las recetas de la profesión (la que
+--               da el pergamino, su cadena y la que desbloquea la receta del instructor) y las
+--               recetas que el instructor ya te lista (Export.Quests): la web cobraba lo que
+--               piden misiones que ya hiciste. Opcional
 --   (sin sabidas, bolsas ni escaneo, el código acaba en la hora, como antes; si hay alguno y
---   no hay hora, la hora va vacía)
+--   no hay hora, la hora va vacía. Los campos opcionales que faltan antes de uno que va, vacíos)
 -- Lo lee CraftersJournal-Services (server/src/engine/share.ts, decodeRoute)
 
 local Export = {}
@@ -89,16 +103,86 @@ function Export.Encode(profKey, plan, who)
   local known, bags = Export.Known(profKey, plan), Export.Bags(plan)
   local scanAt = tonumber(plan.scanTime) and tostring(math.floor(plan.scanTime)) or ""
   local prices, have = Export.Prices(plan), Export.Have(plan)
-  local extra = known ~= "" or bags ~= "" or scanAt ~= "" or prices ~= "" or have ~= ""
-  if who.at or extra then fields[#fields + 1] = who.at and math.floor(who.at) or "" end
-  if extra then
-    fields[#fields + 1] = known
-    fields[#fields + 1] = bags
-    fields[#fields + 1] = scanAt
-    fields[#fields + 1] = prices
-    fields[#fields + 1] = have
-  end
+  local cap = tonumber(opts.cap)
+  -- Del 10 en adelante, opcionales: hasta el último que va (los de en medio, vacíos)
+  local tail = { who.at and math.floor(who.at) or "", known, bags, scanAt, prices, have,
+    cap and math.floor(cap) or "", Export.Flags(plan), Export.Reps(profKey), Export.Quests(profKey, plan) }
+  local last = 0
+  for i, v in ipairs(tail) do if v ~= "" then last = i end end
+  -- (con algo del 11 al 15, van los cinco, como antes)
+  if last > 1 and last < 6 then last = 6 end
+  for i = 1, last do fields[#fields + 1] = tail[i] end
   return Export.PREFIX .. Export.Base64(table.concat(fields, "|"))
+end
+
+-- Los iconos de la ruta (ES:PlanOptions) que cambian de dónde sale cada receta o qué se
+-- fabrica: con la receta de cada nivel fija, la web los necesita para dar el mismo
+-- aprendizaje y los mismos materiales (sin misiones, la receta se compraba al vendedor en el
+-- addon y la web la sacaba de la misión). Letras en orden fijo
+local FLAGS = { { "noQuests", "q" }, { "noLimited", "l" }, { "noVendors", "v" }, { "noAHRecipes", "a" },
+  { "noGreen", "g" }, { "useFavor", "f" }, { "neutral", "n" } }
+function Export.Flags(plan)
+  local opts = plan.ctx and plan.ctx.opts or {}
+  local out = {}
+  for _, f in ipairs(FLAGS) do if opts[f[1]] then out[#out + 1] = f[2] end end
+  return table.concat(out)
+end
+
+-- Tu reputación (ES:Standing) con las facciones que piden las recetas de la profesión, si no
+-- es neutral (4, lo que supone la web): "facción:nivel,…" ordenado
+function Export.Reps(profKey)
+  local seen, out = {}, {}
+  for _, r in pairs(ES.Data[profKey] and ES.Data[profKey].recipes or {}) do
+    local f = r.rep and r.rep[1]
+    if f and not seen[f] then
+      seen[f] = true
+      local standing = tonumber((ES:Standing(f))) or 4
+      if standing ~= 4 then out[#out + 1] = f .. ":" .. math.floor(standing) end
+    end
+  end
+  table.sort(out)
+  return table.concat(out, ",")
+end
+
+-- Las misiones hechas que mira la ruta de la profesión: la que da el pergamino de cada receta
+-- y su cadena (Planner.QuestCost) y la que desbloquea la receta en el instructor
+-- (Planner.Unlocked); y "u<receta>" las que el instructor ya te lista sin saber la misión
+-- (ES.db.unlockSeen). "misión,…,u<receta>,…"
+local function QuestDone(id)
+  local fn = (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted) or IsQuestFlaggedCompleted
+  if not (id and fn) then return false end
+  local ok, done = pcall(fn, id)
+  return ok and done == true
+end
+function Export.Quests(profKey, plan)
+  local ids, seen, unlocked = {}, {}, {}
+  local function Add(id)
+    if id and not seen[id] then
+      seen[id] = true
+      if QuestDone(id) then ids[#ids + 1] = id end
+    end
+  end
+  local WP, P = ES.Waypoints, ES.Planner
+  local recipes = {}
+  for id, r in pairs(ES.Data[profKey] and ES.Data[profKey].recipes or {}) do recipes[id] = r end
+  for _, c in ipairs(plan.crafted or {}) do if c.recipe and c.recipe.id then recipes[c.recipe.id] = c.recipe end end
+  for id, r in pairs(recipes) do
+    if r.scroll and WP and WP.QuestsFor then
+      for _, q in ipairs(WP.QuestsFor(r.scroll)) do
+        Add(q.id)
+        for _, p in ipairs(q.pre or {}) do Add(p) end
+      end
+    end
+    local mine = r.unlock and P and P.UnlockFor and P.UnlockFor(r)
+    if mine then
+      Add(mine.q)
+      if not QuestDone(mine.q) and not ES:IsRecipeKnown(id) and P.Unlocked(r, id) then unlocked[#unlocked + 1] = id end
+    end
+  end
+  table.sort(ids)
+  table.sort(unlocked)
+  for _, id in ipairs(unlocked) do ids[#ids + 1] = "u" .. id end
+  return table.concat(ids, ",")
 end
 
 -- Las recetas de la ruta que ya sabes, y las de lo que fabrica por el camino (Bolt of
@@ -125,6 +209,26 @@ end
 -- mismo precio. Sin esto la web usaba su último escaneo y, si el tuyo era otro, salía otro
 -- total (Bruno, 2026-12-11: -125g en la web, -134g en el addon con un escaneo más nuevo)
 local function N(x) return tostring(math.floor((tonumber(x) or 0) + 0.5)) end
+-- Lo que piden entregar las misiones que dan las recetas de la ruta (y su cadena):
+-- { [objeto] = unidades } (Planner.RecipeSource: las opciones de cada receta, con lo que piden)
+local function QuestItems(plan)
+  local out = {}
+  local P = ES.Planner
+  if not (P and P.RecipeSource and plan.ctx) then return out end
+  local function Recipe(r)
+    if not (r and r.scroll) then return end
+    local ok, src = pcall(P.RecipeSource, plan.ctx, r)
+    for _, o in ipairs(ok and src and src.options or {}) do
+      for _, it in ipairs(o.items or {}) do
+        if it.item and (it.qty or 0) > 0 then out[it.item] = math.max(out[it.item] or 0, it.qty) end
+      end
+    end
+  end
+  for _, st in ipairs(plan.steps or {}) do Recipe(st.recipe) end
+  for _, c in ipairs(plan.crafted or {}) do Recipe(c.recipe) end
+  return out
+end
+
 -- Los objetos de la ruta, ordenados: materiales, lo que fabrica y vende, patrones y
 -- herramientas (como RouteItems de ProfessionUI.lua)
 local function RouteIds(plan)
@@ -139,6 +243,9 @@ local function RouteIds(plan)
   for _, c in ipairs(plan.crafted or {}) do ids[c.itemID] = true Recipe(c.recipe) end
   for _, it in ipairs(plan.shopping or {}) do ids[it.itemID] = true end
   for _, tl in ipairs(plan.tools or {}) do if tl.item then ids[tl.item] = true end end
+  -- Y lo que piden las misiones que dan sus recetas (lo que cuesta aprenderlas: sin esos
+  -- precios la web ponía otro, Cocina 1-300 cobraba 1s 53c y no 5s 21c; export-route-parity)
+  for id in pairs(QuestItems(plan)) do ids[id] = true end
   local list = {}
   for id in pairs(ids) do list[#list + 1] = id end
   table.sort(list)
@@ -164,6 +271,8 @@ function Export.Prices(plan)
   for _, it in ipairs(plan.shopping or {}) do
     if it.source == "ah" then buy[it.itemID] = (buy[it.itemID] or 0) + (it.quantity or 0) end
   end
+  -- (lo que piden las misiones se paga a lo que cuesta comprarlo: su escalera hasta ahí)
+  for id, q in pairs(QuestItems(plan)) do buy[id] = (buy[id] or 0) + q end
   local out = {}
   for _, id in ipairs(RouteIds(plan)) do
     local e = prices[id]

@@ -431,14 +431,16 @@ end
 -- talento Diplomat: el nodo cuyo hechizo es Working Overtime, y su rango comprado.
 -- Se reconoce por su hechizo (1225451) o, si cambiara, por
 -- el nombre; el ID encontrado se guarda (ES.db.overtimeSpell).
--- LAS RUTAS NO LO CUENTAN POR AHORA: ninguna fuente dice si suma o multiplica
--- ("Aura #657", valores 4/8/12/16/20), y en verde la diferencia es enorme.
--- Sumado, la ruta prometía menos de la mitad de las fabricaciones (CurseForge: "casi
--- el triple"). Sin contarlo, quien lo tiene necesita algunas menos de las que dice
--- la ruta: con la compra por tramos solo le sobra parte de un tramo. Se lee el rango
--- para el indicador; cuando se sepa cómo funciona, COUNT_OVERTIME = true y Planner.Chance
+-- LAS RUTAS LO CUENTAN, MULTIPLICANDO: la probabilidad base x (1 + 0,04 x rango), no
+-- sumando puntos. Medido: 408 fabricaciones amarillas y verdes a 5/5 (SkillUp Forever
+-- #741, https://github.com/cjber/skillup-forever/issues/741, CSV en
+-- https://gist.github.com/jp7312/e7961014d2f5b43617263ed67e9ebc50) dan x1,20 (IC 95%
+-- 1,11-1,24); +20 puntos queda a z = -5 y da por seguro un fallo registrado (Wicked
+-- Leather Belt a 299, base 80%). Sumado, la ruta prometía menos de la mitad de las
+-- fabricaciones (CurseForge: "casi el triple"). Los rangos 1-4 se extrapolan de la
+-- curva del juego (4/8/12/16/20). COUNT_OVERTIME = false lo vuelve a dejar fuera
 ---------------------------------------------------------------------------
-ES.COUNT_OVERTIME = false
+ES.COUNT_OVERTIME = true
 local LEGACY_SYSTEM_ID = 45
 local OVERTIME_SPELL = 1225451
 local OVERTIME_NAME = "Working Overtime"
@@ -676,56 +678,10 @@ function ES:ForeignProducers(profKey)
   end
   local cached = self.foreignCache[profKey]
   if cached then return cached end
-  local data = ES.Data[profKey]
-  local byItem, profOf, any = {}, {}, false
-  for _, key in ipairs(self:RecipeDataKeys()) do
-    local d = ES.Data[key]
-    -- (de las profesiones, solo las que tiene el personaje: no puede saber recetas de las demás)
-    local has = key ~= profKey and d and d.recipes
-      and (not d.ranks or (d.skillLine and self.GetProfessionSkill and self:GetProfessionSkill(d.skillLine)))
-    if has then
-      if ES.Planner and ES.Planner.Annotate then ES.Planner.Annotate(d) end
-      for id, r in pairs(d.recipes) do
-        if r.out and r.r and #r.r > 0 and self:IsRecipeKnown(id) then
-          local list = byItem[r.out[1]] or {}
-          list[#list + 1] = id
-          byItem[r.out[1]] = list
-          profOf[id] = key
-          any = true
-        end
-      end
-    end
-  end
-  local out = { producers = {}, recipes = {}, prof = {}, stamp = "" }
-  if any and data and data.recipes then
-    -- Lo que usa la profesión y, hacia abajo, lo que usan las recetas que lo fabrican
-    local need, queue = {}, {}
-    local function Need(itemID)
-      if not need[itemID] then need[itemID] = true queue[#queue + 1] = itemID end
-    end
-    for _, r in pairs(data.recipes) do
-      for _, rq in ipairs(r.r or {}) do Need(rq[1]) end
-    end
-    local ids = {}
-    local i = 1
-    while queue[i] do
-      local itemID = queue[i]
-      i = i + 1
-      local list = byItem[itemID]
-      if list then
-        table.sort(list)
-        out.producers[itemID] = list
-        for _, id in ipairs(list) do
-          local r = ES.Data[profOf[id]].recipes[id]
-          out.recipes[id], out.prof[id] = r, profOf[id]
-          ids[#ids + 1] = id
-          for _, rq in ipairs(r.r) do Need(rq[1]) end
-        end
-      end
-    end
-    table.sort(ids)
-    out.stamp = table.concat(ids, ",")
-  end
+  -- (de las profesiones, solo las que tiene el personaje: no puede saber recetas de las demás)
+  local out = ES.Planner.ForeignProducers(profKey, self:RecipeDataKeys(), function(_, d)
+    return not d.ranks or (d.skillLine and self.GetProfessionSkill and self:GetProfessionSkill(d.skillLine))
+  end)
   self.foreignCache[profKey] = out
   return out
 end
@@ -801,6 +757,15 @@ local events = CreateFrame("Frame")
 function ES.SafeRegister(frame, event)
   local ok = pcall(frame.RegisterEvent, frame, event)
   return ok
+end
+-- Id del PNJ con el que hablas (vendedor, instructor), sacado de su GUID. Dentro de
+-- bandas y mazmorras el juego da ese GUID como "secreto" (issecretvalue): leerlo es un
+-- error de taint ("attempt to index local 'guid' (a secret string value...)", el robot
+-- de reparaciones de Cima Hyjal, issue #22). Entonces no hay id: allí no hace falta
+function ES.NpcID(unit)
+  local guid = UnitGUID and UnitGUID(unit or "npc")
+  if guid == nil or (issecretvalue and issecretvalue(guid)) or type(guid) ~= "string" then return nil end
+  return tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
 end
 -- Lo de cada personaje: las rutas empezadas, los ajustes de cada profesión (objetivo,
 -- opciones, recetas quitadas) y la última profesión vista. Se guarda en
@@ -1010,27 +975,26 @@ ES.SafeRegister(events, "AUCTION_HOUSE_SHOW")
 ES.SafeRegister(events, "AUCTION_HOUSE_CLOSED")
 ES.SafeRegister(events, "UPDATE_FACTION")
 
--- Farmeo (pestaña, panel, aviso de zona, opción y grabación: Farm.lua, FarmUI.lua) está
--- en desarrollo: solo existe en la copia del desarrollador, la que carga DevTools.lua
--- (no se publica: #@do-not-package@). Ahí está encendido salvo que se apague con
--- /cj farmeo off (ES.db.devFarm = false). En lo publicado, siempre apagado, aunque haya
--- un devFarm guardado. Se decide al cargar (ES.farmOn, en ADDON_LOADED: para entonces
--- ya se han cargado todos los archivos, DevTools.lua también): el cambio vale tras
--- /reload. Apagado, nada de Farmeo se crea, se escucha ni se graba
+-- Farmeo (pestaña, panel, aviso de zona, opción y grabación: Farm.lua, FarmUI.lua): se
+-- publica desde la 0.79.0 (release-0-79-0), siempre encendido para los jugadores, aunque
+-- haya un devFarm guardado. En la copia del desarrollador (la que carga DevTools.lua, que
+-- no se publica) se puede apagar con /cj farmeo off (ES.db.devFarm = false) para probar
+-- el addon sin él. Se decide al cargar (ES.farmOn, en ADDON_LOADED: para entonces ya se
+-- han cargado todos los archivos, DevTools.lua también): el cambio vale tras /reload.
+-- Apagado, nada de Farmeo se crea, se escucha ni se graba
 function ES.FarmEnabled() return ES.farmOn == true end
 
--- Exportar a la web (Export.lua: botón de la cabecera, su ventana y su opción): la web
--- aún no está publicada (la dirección es la del servidor local), así que, como Farmeo,
--- solo en la copia del desarrollador, la que carga DevTools.lua. En lo publicado, nada
-function ES.WebEnabled() return ES.devToolsLoaded == true end
+-- Exportar la ruta a la web (Export.lua: botón de la cabecera, su ventana y su opción):
+-- publicado desde la 0.79.0, con la web ya en producción (Export.URL)
+function ES.WebEnabled() return true end
 
 events:SetScript("OnEvent", function(_, event, arg1)
   if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
     CraftersJournalDB = CraftersJournalDB or {}
     ApplyDefaults(CraftersJournalDB, DEFAULTS)
     ES.db = CraftersJournalDB
-    -- Farmeo (en desarrollo): solo en la copia del desarrollador (ver ES.FarmEnabled)
-    ES.farmOn = ES.devToolsLoaded == true and ES.db.devFarm ~= false
+    -- Farmeo: encendido; solo la copia del desarrollador lo apaga (ver ES.FarmEnabled)
+    ES.farmOn = not (ES.devToolsLoaded == true and ES.db.devFarm == false)
     -- La clave de la AH y del personaje, y lo guardado con las de antes a las nuevas
     -- (Keys.lua: el cliente ya no da el reino)
     ES.Keys.Refresh()
@@ -1049,7 +1013,14 @@ events:SetScript("OnEvent", function(_, event, arg1)
     ES.db.userPreview, ES.db.topSortBy, ES.db.topWindow, ES.db.debugFrame, ES.db.trainerFeesCSV = nil, nil, nil, nil, nil
     ES.db.useGPS = nil -- (/cj gps de las pruebas: el GPS ya es el planificador de todos)
     ES.db.mail = nil   -- (lo que se leía del buzón en versiones anteriores: ya no se guarda nada del correo)
-    ES.db.earnBudget = nil -- (presupuesto de Ganar dinero: ya no existe)
+    ES.db.earnBudget = nil -- (presupuesto de Ganar dinero de versiones antiguas; el tope de ahora es earnInvestCap)
+    -- El mínimo de Ganar dinero salió de la cabecera a Opciones (Bruno 16-12): lo que se
+    -- eligió en la cabecera ya no se ve allí (un 30% olvidado dejaba el lote vacío). Una
+    -- vez, vuelve al de por defecto
+    if not ES.db.earnMinInOptions then
+      ES.db.earnMinPct, ES.db.earnMinMode, ES.db.earnMinProfit = nil, nil, nil
+      ES.db.earnMinInOptions = true
+    end
     ES.db.activeAH = nil -- (la última AH abierta: siempre es la de tu facción, ver RealmKey)
     ES.db.sellGear = nil -- (la opción del equipo es ahora protectGear, desactivada por defecto)
     ES.db.atrPrices = nil -- (precios de las búsquedas en Auctionator: ya no hay botón)
@@ -1145,8 +1116,18 @@ SlashCmdList.CRAFTERSJOURNAL = function(msg)
   elseif msg == "opciones" or msg == "options" or msg == "config" then
     ES:OpenOptions()
   elseif (msg == "farm" or msg == "farmeo") and ES.FarmEnabled() then
-    -- El panel de la sesión de farmeo (FarmUI.lua)
-    ES.FarmUI.TogglePanel()
+    -- El panel de la sesión de farmeo (FarmUI.lua), desplegado aunque lo dejaras plegado; si ya
+    -- está a la vista, lo cierra
+    ES.FarmUI.CommandPanel()
+  elseif msg == "help" or msg == "ayuda" or msg == "?" then
+    -- Los comandos (farm-panel-essentials, Bruno 12-18)
+    ES:Print(L["Comandos:"])
+    print("  /cj — " .. L["abre o cierra la ventana del addon"])
+    if ES.FarmEnabled() then print("  /cj farm — " .. L["abre el panel de la sesión de farmeo"]) end
+    print("  /cj scan — " .. L["escanea la Casa de Subastas (con ella abierta)"])
+    print("  /cj cancel — " .. L["cancela el escaneo en curso"])
+    print("  /cj opciones — " .. L["abre las opciones"])
+    print("  /cj minimap — " .. L["enseña u oculta el botón del minimapa"])
   elseif msg == "mini" and ES.Assistant then
     -- El asistente de la ruta empezada (Assistant.lua). Aún solo en la copia de
     -- desarrollo: no se publica (#@do-not-package@ en el .toc)

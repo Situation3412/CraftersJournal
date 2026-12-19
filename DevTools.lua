@@ -557,6 +557,19 @@ function ES.DevCommand(msg)
   if mailArg then MailProbeCommand(mailArg) return true end
   local probeArg = msg:match("^sonda%s*(%S*)%s*$") or msg:match("^probe%s*(%S*)%s*$")
   if probeArg then ProbeCommand(probeArg) return true end
+  -- (app-hint-first-install) /cj app: ver el aviso de la app aunque la tengas (bajo Escanear y
+  -- encima del botón de la AH); otra vez, como antes. /cj bienvenida: la de una instalación nueva
+  if msg:match("^app%s*$") then
+    ES.devForceAppPromo = not ES.devForceAppPromo or nil
+    ES:UpdateAppPromo()
+    ES:Print(ES.devForceAppPromo and "Aviso de la app: visible aunque tengas la app (abre la subasta para verlo encima del botón)."
+      or "Aviso de la app: como lo ve el jugador.")
+    return true
+  end
+  if msg:match("^bienvenida%s*$") then
+    ES:ShowWhatsNew({ { version = ES.AddonVersion(), items = { ES.APP_HINT } } }, true, true)
+    return true
+  end
   if msg:match("^mem%s*$") then MemoryReport() return true end
   if msg:match("^mem%s+clear%s*$") then ClearReport() return true end
   local cpuArg = msg:match("^cpu%s*(%S*)%s*$")

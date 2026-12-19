@@ -879,12 +879,89 @@ local function TooltipLines(fn, ...)
   return table.concat(lines, "\n")
 end
 
+-- Bruno (15-12): «no me convence pulsar 2 veces para vender». Con la AH abierta, la fila de
+-- anunciar comprueba sola su precio al pintarse; el primer clic ya anuncia, al de ahora
+test("lote: la fila de anunciar comprueba sola el precio y un clic anuncia", function()
+  local saved = { ES.CanLiveSearch, ES.LiveMinPrice }
+  local searched = 0
+  ES.CanLiveSearch = function() return true end
+  ES.LiveMinPrice = function(_, _, cb) searched = searched + 1 cb(4800) end
+  local ok, err = pcall(function()
+    ES.Earn.ClearLive()
+    ES.AuctionSell.ResetAutoCheck()
+    local line, kit = KitBatch()
+    line.price, line.done = 5000, 15
+    BAGS[LIGHT_LEATHER], BAGS[kit] = 0, 5
+    KitScan(kit, 5000)
+    ES.ahOpen = true
+    local posted
+    local post = ES.AuctionSell.Post
+    ES.AuctionSell.Post = function(itemID, n, unit) posted = { itemID = itemID, n = n, unit = unit } end
+    local ok2, err2 = pcall(function()
+      BatchCurrent() -- (pintar la fila: comprueba sola)
+      expect_eq(searched, 1, "la fila no comprueba sola el precio en la AH")
+      local cur = BatchCurrent()
+      expect(cur and cur.onClick, "sin clic de anunciar")
+      if cur and cur.onClick then cur.onClick() end
+      expect(posted, "el primer clic no anuncia (vuelve a buscar)")
+      if posted then expect_eq(posted.unit, 4800, "anuncia al precio de ahora") end
+      expect_eq(searched, 1, "el clic vuelve a buscar")
+    end)
+    ES.AuctionSell.Post = post
+    ES.ahOpen = nil
+    if not ok2 then error(err2, 0) end
+  end)
+  ES.CanLiveSearch, ES.LiveMinPrice = unpack(saved)
+  ES.Earn.ClearLive()
+  ES.AuctionSell.ResetAutoCheck()
+  if not ok then error(err, 0) end
+end)
+
+test("lote: la fila de anunciar sigue comprobada al rato y un clic anuncia", function()
+  -- Bruno 16-12: «sigue saliendo» el «pulsa otra vez para anunciar». La fila se comprobó,
+  -- el asistente no se volvió a pintar y, pasados 90 s, el clic buscaba otra vez
+  local saved = { ES.CanLiveSearch, ES.LiveMinPrice, NOW }
+  local searched = 0
+  ES.CanLiveSearch = function() return true end
+  ES.LiveMinPrice = function(_, _, cb) searched = searched + 1 cb(4800) end
+  local ok, err = pcall(function()
+    ES.Earn.ClearLive()
+    ES.AuctionSell.ResetAutoCheck()
+    local line, kit = KitBatch()
+    line.price, line.done = 5000, 15
+    BAGS[LIGHT_LEATHER], BAGS[kit] = 0, 5
+    KitScan(kit, 5000)
+    ES.ahOpen = true
+    local posted, printed
+    local post, print0 = ES.AuctionSell.Post, ES.Print
+    ES.AuctionSell.Post = function(itemID, n, unit) posted = { itemID = itemID, n = n, unit = unit } end
+    ES.Print = function(_, msg) printed = msg end
+    local ok2, err2 = pcall(function()
+      local cur = BatchCurrent() -- (pintar la fila: comprueba sola)
+      expect_eq(searched, 1, "la fila no comprueba sola el precio en la AH")
+      -- Dos minutos y medio sin volver a pintar el asistente
+      RunTimers(150)
+      NOW = saved[3] + 150
+      if cur and cur.onClick then cur.onClick() end
+      expect(posted, "pasado el rato, el clic no anuncia: %s", tostring(printed))
+      if posted then expect_eq(posted.unit, 4800, "anuncia al precio comprobado") end
+    end)
+    ES.AuctionSell.Post, ES.Print = post, print0
+    ES.ahOpen = nil
+    if not ok2 then error(err2, 0) end
+  end)
+  ES.CanLiveSearch, ES.LiveMinPrice, NOW = unpack(saved)
+  ES.Earn.ClearLive()
+  ES.AuctionSell.ResetAutoCheck()
+  if not ok then error(err, 0) end
+end)
+
 test("lote: se anuncia al precio del último escaneo, no al de cuando empezaste", function()
-  -- Escaneo nuevo con la más barata a 45s: a 44s 99c, no a 50s
+  -- Escaneo nuevo con la más barata a 45s: a 45s (igualando, sin rebajar 1 cobre), no a 50s
   local cur, posted = KitSaleRow(4500)
-  expect_eq(posted.unit, 4499, "precio del anuncio con la más barata a 45s")
+  expect_eq(posted.unit, 4500, "precio del anuncio con la más barata a 45s")
   expect_eq(posted.n, 5, "kits anunciados")
-  expect(tostring(cur.bannerSub):find(ES.Money(4499), 1, true), "el texto del clic no dice 44s 99c: %s", tostring(cur.bannerSub))
+  expect(tostring(cur.bannerSub):find(ES.Money(4500), 1, true), "el texto del clic no dice 45s: %s", tostring(cur.bannerSub))
   -- El escaneo no tiene el kit: al de cuando empezaste
   cur, posted = KitSaleRow(nil)
   expect_eq(posted.unit, 5000, "precio del anuncio sin el kit en el escaneo")
@@ -892,24 +969,24 @@ end)
 
 test("lote: la fila de anunciar avisa si el precio ha bajado desde que empezaste", function()
   local cur, posted = KitSaleRow(4500)
-  expect(Orange(cur.sub) and cur.sub:find(ES.Money(4499), 1, true) and cur.sub:find(ES.Money(5000), 1, true),
+  expect(Orange(cur.sub) and cur.sub:find(ES.Money(4500), 1, true) and cur.sub:find(ES.Money(5000), 1, true),
     "la fila no dice el precio de ahora y el de entonces en naranja: %s", tostring(cur.sub))
-  expect_eq(posted.unit, 4499, "con el aviso se puede anunciar igual")
+  expect_eq(posted.unit, 4500, "con el aviso se puede anunciar igual")
   local tip = TooltipLines(cur.tooltip, {})
   expect(tip:find(ES.L[DROPPED_TIP], 1, true), "el tooltip no explica el aviso:\n%s", tip)
   -- Más alto que al empezar: sin aviso
   cur = KitSaleRow(6000)
-  expect(not Orange(cur.sub) and cur.sub:find(ES.Money(5999), 1, true), "con el precio más alto, aviso o precio mal: %s", tostring(cur.sub))
+  expect(not Orange(cur.sub) and cur.sub:find(ES.Money(6000), 1, true), "con el precio más alto, aviso o precio mal: %s", tostring(cur.sub))
   tip = TooltipLines(cur.tooltip, {})
   expect(not tip:find(ES.L[DROPPED_TIP], 1, true), "con el precio más alto, el tooltip avisa")
 end)
 
 test("lote: anunciar usa el precio del escaneo que acabó después de pintar el paso", function()
-  -- La fila, pintada con la más barata a 50s (anuncia a 49s 99c)
+  -- La fila, pintada con la más barata a 50s (anuncia a 50s)
   local cur = KitSaleRow(5000)
   local kit = cur and cur.item
   if not (kit and cur.onClick) then return end
-  expect(tostring(cur.bannerSub):find(ES.Money(4999), 1, true), "la fila no se pintó a 49s 99c: %s", tostring(cur.bannerSub))
+  expect(tostring(cur.bannerSub):find(ES.Money(5000), 1, true), "la fila no se pintó a 50s: %s", tostring(cur.bannerSub))
   -- Acaba un escaneo nuevo con la más barata a 40s y no se vuelve a pintar la fila
   ES.db.scans[ES:RealmKey()] = { time = NOW + 60, items = {} }
   KitScan(kit, 4000)
@@ -923,38 +1000,24 @@ test("lote: anunciar usa el precio del escaneo que acabó después de pintar el 
   if not ok then error(err, 0) end
   posted = expect(posted, "el clic no anuncia nada")
   if posted then
-    expect_eq(posted.unit, 3999, "precio del anuncio tras el escaneo nuevo (más barata a 40s)")
+    expect_eq(posted.unit, 4000, "precio del anuncio tras el escaneo nuevo (más barata a 40s)")
     expect_eq(posted.n, 5, "kits anunciados")
   end
 end)
 
-test("lote: las subastas del asistente duran lo del selector de arriba (2 h por defecto)", function()
+test("lote: las subastas del asistente duran 24 h, sin selector", function()
   A = ES.Assistant
-  local function PostedHours(price)
-    local cur = KitSaleRow(price)
-    local hours
-    local post = ES.AuctionSell.Post
-    ES.AuctionSell.Post = function(itemID, n, unit, h) hours = h end
-    ES.ahOpen = true
-    local ok, err = pcall(cur.onClick)
-    ES.AuctionSell.Post, ES.ahOpen = post, nil
-    if not ok then error(err, 0) end
-    return hours
-  end
-  ES.db.assistant = ES.db.assistant or {}
-  ES.db.assistant.batchHours = nil
-  expect_eq(PostedHours(5000), 2, "duración por defecto")
+  local cur = KitSaleRow(5000)
+  local hours
+  local post = ES.AuctionSell.Post
+  ES.AuctionSell.Post = function(itemID, n, unit, h) hours = h end
+  ES.ahOpen = true
+  local ok, err = pcall(cur.onClick)
+  ES.AuctionSell.Post, ES.ahOpen = post, nil
+  if not ok then error(err, 0) end
+  expect_eq(hours, 24, "duración de las subastas del lote")
   A.Update()
-  local dur = expect(A.Frame().duration, "sin selector de duración")
-  if not dur then return end
-  expect(dur.buttons[1].active and not dur.buttons[3].active, "el de 2 h no sale como el de ahora")
-  dur.buttons[3]._scripts.OnClick(dur.buttons[3])
-  expect_eq(A.BatchHours(), 24, "tras pulsar 24 h")
-  expect(dur.buttons[3].active, "el de 24 h no sale como el de ahora")
-  expect_eq(PostedHours(5000), 24, "duración tras elegir 24 h")
-  dur.buttons[2]._scripts.OnClick(dur.buttons[2])
-  expect_eq(PostedHours(5000), 8, "duración tras elegir 8 h")
-  ES.db.assistant.batchHours = nil
+  expect(A.Frame().duration == nil, "sigue el selector de duración: el lote se vende de una sola forma")
 end)
 
 test("el asistente sigue lo último que empezaste: la ruta, el lote y otra vez la ruta", function()
@@ -974,10 +1037,8 @@ test("el asistente sigue lo último que empezaste: la ruta, el lote y otra vez l
   KitBatch((lock.started or NOW) + 1)
   A.Update()
   expect_eq(A.State().profKey, A.BATCH, "con el lote empezado después")
-  -- El lote no tiene modo de compra: en su sitio, la duración de sus subastas
+  -- El lote no tiene modo de compra (y sus subastas duran siempre 24 h)
   expect(not A.Frame().mode:IsShown(), "el selector por tramos / ruta entera sale con el lote")
-  expect(A.Frame().duration:IsShown(), "sin el selector de duración con el lote")
-  expect(width ~= routeW, "con el lote, la pestaña de arriba no se ajusta al selector de duración")
   -- La X se guarda en el lote
   A.Close()
   A.Update()
@@ -988,7 +1049,6 @@ test("el asistente sigue lo último que empezaste: la ruta, el lote y otra vez l
   expect_eq(A.State().profKey, "Tailoring", "al dejar el lote")
   expect(A.Frame():IsShown(), "al dejar el lote el asistente no vuelve a la ruta")
   expect_eq(width, routeW, "al volver a la ruta, el ancho de la pestaña de arriba")
-  expect(not A.Frame().duration:IsShown(), "el selector de duración sigue con la ruta")
   top.SetWidth = setWidth
 end, { state = "scan" })
 

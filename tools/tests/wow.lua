@@ -75,6 +75,13 @@ local function Mock(name)
       or k == "GetFrameLevel" or k == "GetLeft" or k == "GetTop" or k == "GetRight" or k == "GetBottom" then
       return function() return 100 end
     end
+    -- Ancho del texto de un botón (fit-ui-texts): una estimación, 6 px por letra sin los
+    -- códigos de color ni los iconos (|T...|t cuenta como 2 letras)
+    if k == "GetTextWidth" then return function(self)
+      local t = (self._text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|T.-|t", "WW")
+      local n = select(2, t:gsub("[^\128-\191]", ""))
+      return n * 6
+    end end
     if k == "GetScale" then return function(self) return self._scale or 1 end end
     if k == "SetScale" then return function(self, v) self._scale = v end end
     if k == "GetText" then return function(self) return self._text or "" end end
@@ -110,6 +117,10 @@ local function Mock(name)
     end end
     if k == "SetEnabled" then return function(self, v) self._enabled = v and true or false end end
     if k == "IsEnabled" then return function(self) return self._enabled ~= false end end
+    -- Foco de una caja de texto: como en el juego, HasFocus da true o false
+    if k == "HasFocus" then return function(self) return self._focus == true end end
+    if k == "SetFocus" then return function(self) self._focus = true end end
+    if k == "ClearFocus" then return function(self) self._focus = false end end
     if k == "GetChecked" then return function(self) return self._checked end end
     if k == "SetChecked" then return function(self, v) self._checked = v and true or false end end
     -- Desplazamiento de un ScrollFrame: se recuerda (como en el juego, no se limita
@@ -121,6 +132,9 @@ local function Mock(name)
       if self._scripts.OnVerticalScroll then self._scripts.OnVerticalScroll(self, v) end
     end end
     if k == "SetHeight" then return function(self, v) self._height = v end end
+    -- (el ancho pedido, en _width: GetWidth sigue devolviendo 100)
+    if k == "SetWidth" then return function(self, v) self._width = v end end
+    if k == "SetSize" then return function(self, w) self._width = w end end
     if k == "GetValue" then return function(self) return self._value or 0 end end
     if k == "SetValue" then return function(self, v) self._value = v end end
     if k == "AddLine" or k == "AddDoubleLine" then return function(self, a, b)
@@ -555,7 +569,7 @@ for name in ([[
   SetBackdropBorderColor SetBackdropColor SetBlendMode SetClampedToScreen SetColorTexture
   SetDesaturated SetDisabledTexture SetDrawLayer SetDuration SetEnabled SetFocus SetFont SetFontObject
   SetFrameLevel SetFrameStrata SetFromAlpha SetGradient SetHeight SetHighlightTexture
-  SetHyperlink SetItemByID SetSpellByID SetJustifyH SetJustifyV SetLooping SetMaxBytes SetMaxLetters SetMinMaxValues
+  SetHyperlink SetItemByID SetSpellByID SetJustifyH SetJustifyV SetLooping SetMaxBytes SetMaxLetters SetTextInsets SetMinMaxValues
   SetMotionScriptsWhileDisabled SetMouseClickEnabled SetMovable SetNormalTexture SetNumeric
   SetObeyStepOnDrag SetOrder SetOrientation SetOwner SetPoint SetPropagateMouseClicks
   SetPushedTexture SetScrollChild SetShadowOffset SetSize SetSpacing SetStatusBarColor
@@ -569,6 +583,7 @@ for name in ([[
   RegisterUnitEvent GetChildren IsProtected
   GetPoint IsOwned
   EnableKeyboard SetPropagateKeyboardInput GetUnboundedStringWidth
+  GetTextWidth SetNormalFontObject SetHighlightFontObject SetDisabledFontObject
 ]]):gmatch("%a+") do WIDGET_API[name] = true end
 
 -- Botín y farmeo (Farm.lua) --------------------------------------------------
@@ -591,6 +606,14 @@ GetLootSourceInfo = function(i) local s = LOOT.slots[i] if s then return s.guid,
 IsFishingLoot = function() return LOOT.fishing end
 IsInGroup = function() return IN_GROUP end
 IsInInstance = function() return IN_INSTANCE, IN_INSTANCE and "party" or "none" end
+-- La instancia en que está el jugador (farm-dungeons): INSTANCE = { id =, name = } o nil
+-- (sin id, como antes: el tramo va por el mapa)
+INSTANCE = nil
+GetInstanceInfo = function()
+  if not IN_INSTANCE then return "Kalimdor", "none", 0, "", 5, 0, false, 1 end
+  local i = INSTANCE or {}
+  return i.name or "", "party", 1, "Normal", 5, 0, false, i.id
+end
 GetServerTime = function() return math.floor(NOW) end
 -- Los textos del juego del chat de botín (inglés; una prueba puede cambiarlos)
 LOOT_ITEM_SELF = "You receive loot: %s."

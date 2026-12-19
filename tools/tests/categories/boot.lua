@@ -58,6 +58,8 @@ test("formatos antiguos: se migran al cargar", function()
     noForeignScans = true, -- (opción "Leer los escaneos de otros addons": ya se leen siempre)
     investNoAuctionatorTip = true, -- (la X del consejo de instalar Auctionator: ya no hay consejo)
     noNeutralAHNotice = true, -- (el aviso de la AH neutral ya no es una opción)
+    -- (el mínimo de Ganar dinero elegido en la cabecera, que ya no está ahí: Bruno 16-12)
+    earnMinPct = 30, earnMinMode = "pct", earnMinProfit = 10000, earnInvestCap = 5000000,
     characters = { [guid] = {
       prof = { Leatherworking = { target = 225, useAH = false }, Tailoring = { target = 152 } },
       shopping = { { kind = "route", key = "Leatherworking", title = "vieja", items = {} },
@@ -70,6 +72,9 @@ test("formatos antiguos: se migran al cargar", function()
   expect(db.noForeignScans == nil, "la opción de no leer los escaneos de otros addons sigue guardada")
   expect(db.investNoAuctionatorTip == nil, "la X del consejo de instalar Auctionator sigue guardada")
   expect(db.noNeutralAHNotice == nil, "el aviso de la AH neutral sigue apagado")
+  expect(db.earnMinPct == nil and db.earnMinMode == nil and db.earnMinProfit == nil,
+    "el mínimo elegido en la cabecera (que ya no se ve) sigue mandando: un 30% dejaba el lote vacío")
+  expect_eq(db.earnInvestCap, 5000000, "el tope de lo que inviertes no sobrevive a /reload")
   local c = db.characters[guid]
   expect_eq(c.prof.Leatherworking.target, nil, "objetivo 225 antiguo")
   expect_eq(c.prof.Leatherworking.useAH, nil, "useAH")
@@ -148,9 +153,9 @@ for _, case in ipairs(BROKEN) do
 end
 
 -- Lo publicado (sin DevTools.lua) -----------------------------------------------
--- Farmeo y Exportar a la web están en desarrollo: solo en la copia del desarrollador
--- (ES.FarmEnabled y ES.WebEnabled, Core.lua). Las pruebas cargan DevTools.lua: para
--- arrancar como el zip de CurseForge se quita su marca antes de Boot
+-- Farmeo y Exportar la ruta a la web se publican desde la 0.79.0 (release-0-79-0):
+-- encendidos para todos (ES.FarmEnabled y ES.WebEnabled, Core.lua). Las pruebas cargan
+-- DevTools.lua: para arrancar como el zip de CurseForge se quita su marca antes de Boot
 local function OptionKeys()
   ES:OpenOptions("general")
   RunTimers()
@@ -159,24 +164,26 @@ local function OptionKeys()
   return keys
 end
 
-test("lo publicado (sin DevTools.lua): ni pestaña de Farmeo ni botón Exportar a la web, ni sus opciones", function()
+test("lo publicado (sin DevTools.lua): con pestaña de Farmeo y botón Exportar, y sus opciones", function()
   ES.devToolsLoaded, ES.DevCommand = nil, nil
-  Boot("full")
-  expect(not ES.FarmEnabled(), "Farmeo encendido en lo publicado")
-  expect(not ES.WebEnabled(), "Exportar a la web encendido en lo publicado")
+  local db = Fixtures.State("full")
+  db.devFarm = false -- (el interruptor del desarrollador no cuenta en lo publicado)
+  Boot(db)
+  expect(ES.FarmEnabled(), "Farmeo apagado en lo publicado")
+  expect(ES.WebEnabled(), "Exportar a la web apagado en lo publicado")
   local main = OpenMain()
-  expect_eq(main.pages.farm, nil, "página de Farmeo")
-  for _, tab in ipairs(main.tabs) do expect(tab.key ~= "farm", "pestaña de Farmeo") end
-  expect_eq(main.exportButton, nil, "botón Exportar a la web")
-  expect_eq(_G.CraftersJournalExportDialog, nil, "ventana de exportar")
+  expect(main.pages.farm, "sin página de Farmeo")
+  local tabbed = false
+  for _, tab in ipairs(main.tabs) do tabbed = tabbed or tab.key == "farm" end
+  expect(tabbed, "sin pestaña de Farmeo")
+  -- (el botón solo sale con una ruta calculada en la página: engine.lua)
+  expect(main.exportButton, "sin botón Exportar a la web")
   local keys = OptionKeys()
-  expect(not keys.noExportButton, "la opción del botón Exportar a la web sale en las opciones")
-  expect(not keys.noFarmZoneNotice, "la opción del aviso de zona de farmeo sale en las opciones")
+  expect(keys.noExportButton, "sin la opción del botón Exportar a la web")
+  -- Sin DevTools.lua no hay comandos del desarrollador (ni /cj sonda correo)
+  expect_eq(ES.DevCommand, nil, "comandos del desarrollador en lo publicado")
 end, { boot = false })
 
--- Los datos de dónde salen bichos y nodos (Data/FarmSpawns.lua, 431 KB) solo los usa
--- Farmeo: no van en el zip (el .toc los lleva dentro de #@do-not-package@ y .pkgmeta y
--- tools/package.py los ignoran). Sin ellos, el addon carga y abre igual
 local function ReadFile(path)
   local f = assert(io.open(ADDON_DIR .. "/" .. path, "r"))
   local s = f:read("*a")
@@ -184,19 +191,24 @@ local function ReadFile(path)
   return s
 end
 
-test("lo publicado no lleva Data/FarmSpawns.lua (sigue en el repo) y arranca sin él", function()
+-- Los datos de dónde salen bichos y nodos (Data/FarmSpawns.lua) y las capas de
+-- exploración del mapa (Data/MapOverlays.lua) van en el zip desde la 0.79.0: en el .toc
+-- fuera de #@do-not-package@, y ni .pkgmeta ni tools/package.py los ignoran. Si faltaran
+-- (un zip roto), el addon carga y abre igual
+test("lo publicado lleva Data/FarmSpawns.lua y Data/MapOverlays.lua (y arranca aun sin ellos)", function()
   local toc = ReadFile("CraftersJournal.toc")
   local packaged = toc:gsub("#@do%-not%-package@.-#@end%-do%-not%-package@", "")
-  expect(toc:find("Data\\FarmSpawns.lua", 1, true), "Data\\FarmSpawns.lua ya no está en el .toc (la copia de desarrollo lo necesita)")
-  expect(not packaged:find("FarmSpawns", 1, true), "Data\\FarmSpawns.lua va en el .toc publicado")
-  expect(ReadFile(".pkgmeta"):find("%- Data/FarmSpawns%.lua"), ".pkgmeta no ignora Data/FarmSpawns.lua")
-  expect(ReadFile("tools/package.py"):find('"Data/FarmSpawns.lua"', 1, true), "tools/package.py no ignora Data/FarmSpawns.lua")
-  -- (las capas de exploración del mapa de Farmeo, igual)
-  expect(toc:find("Data\\MapOverlays.lua", 1, true), "Data\\MapOverlays.lua no está en el .toc")
-  expect(not packaged:find("MapOverlays", 1, true), "Data\\MapOverlays.lua va en el .toc publicado")
-  expect(ReadFile(".pkgmeta"):find("%- Data/MapOverlays%.lua"), ".pkgmeta no ignora Data/MapOverlays.lua")
-  expect(ReadFile("tools/package.py"):find('"Data/MapOverlays.lua"', 1, true), "tools/package.py no ignora Data/MapOverlays.lua")
-  -- Como el zip: sin DevTools.lua ni los datos
+  for _, name in ipairs({ "FarmSpawns", "MapOverlays" }) do
+    expect(packaged:find("Data\\" .. name .. ".lua", 1, true), "Data\\%s.lua no va en el .toc publicado", name)
+    expect(not ReadFile(".pkgmeta"):find("%- Data/" .. name .. "%.lua"), ".pkgmeta ignora Data/%s.lua", name)
+    local ignored = ReadFile("tools/package.py"):match("\nIGNORE_FILES = (%b{})") or ""
+    expect(#ignored > 0, "sin IGNORE_FILES en tools/package.py")
+    expect(not ignored:find('"Data/' .. name .. '.lua"', 1, true), "tools/package.py ignora Data/%s.lua", name)
+  end
+  -- (lo que sigue sin publicarse)
+  expect(not packaged:find("DevTools.lua", 1, true), "DevTools.lua va en el .toc publicado")
+  expect(not packaged:find("Bankers.lua", 1, true), "Data\\Bankers.lua va en el .toc publicado")
+  -- Sin DevTools.lua ni los datos
   ES.devToolsLoaded, ES.DevCommand = nil, nil
   ES.Data.FarmSpawns, ES.Data.FarmDrops, ES.Data.MapOverlays = nil, nil, nil
   Boot("full")
@@ -207,9 +219,24 @@ test("lo publicado no lleva Data/FarmSpawns.lua (sigue en el repo) y arranca sin
   end)
 end, { boot = false })
 
--- (release-0-78-0) Lo que aún no se publica (Farmeo, la web, la membresía, los precios
--- de la comunidad de la app) tampoco se anuncia: ni en la última sección del CHANGELOG
--- (las notas de CurseForge) ni en las novedades de la última versión
+-- (package-without-dev-files) Los informes de tools/earn_audit.py (earn_audit_*.txt, con
+-- los precios del desarrollador) están en la carpeta del addon y git los ignora, pero el
+-- empaquetador local los metía en el zip de la 0.79.0. Ni el zip ni CurseForge los llevan
+test("el empaquetador deja fuera lo que git ignora (los informes earn_audit_*.txt)", function()
+  local py = ReadFile("tools/package.py")
+  local globs = py:match("\nIGNORE_GLOBS = (%b())") or ""
+  expect(globs:find('"earn_audit_*.txt"', 1, true), "tools/package.py no deja fuera earn_audit_*.txt")
+  expect(py:find("check-ignore", 1, true), "tools/package.py no deja fuera lo que git ignora")
+  expect(ReadFile(".pkgmeta"):find('%- "?earn_audit_%*%.txt"?'), ".pkgmeta no ignora earn_audit_*.txt")
+end)
+
+-- (release-0-78-0, release-0-79-0) Lo que no se publica en el addon (la membresía, los
+-- pagos, los precios de la comunidad de la app) tampoco se anuncia: ni en la última
+-- sección del CHANGELOG (las notas de CurseForge) ni en las novedades de la última
+-- versión. Farmeo y Exportar la ruta sí, desde la 0.79.0 (la web, solo como el sitio
+-- donde se abre la ruta exportada, que es lo que dice el botón). Las novedades sí pueden
+-- nombrar la app gratis y que trae el escaneo que sube cualquier jugador (Bruno,
+-- 2026-12-18), pero sin la palabra «comunidad»: ni membresía ni pagos
 local function Mentions(text, words)
   local low = text:lower()
   for _, w in ipairs(words) do
@@ -217,17 +244,32 @@ local function Mentions(text, words)
   end
 end
 
-test("el CHANGELOG y las novedades de la última versión no anuncian Farmeo, la web ni la comunidad", function()
+test("el CHANGELOG y las novedades de la última versión no anuncian la membresía, los pagos ni la comunidad", function()
   local changelog = ReadFile("CHANGELOG.md")
   local last = changelog:match("\n## [%d%.]+%s*\n(.-)\n## ") or ""
   expect(#last > 0, "sin sección de la última versión en el CHANGELOG")
-  local word = Mentions(last, { "farm", "farming", "farms", "website", "web", "community", "membership", "app" })
+  local word = Mentions(last, { "community", "membership", "member", "members", "premium", "subscription",
+    "payment", "payments", "paid", "app" })
   expect(not word, "el CHANGELOG de la última versión habla de «" .. tostring(word) .. "»")
   local newest = ES.WHATS_NEW[1]
   for _, it in ipairs(newest.items) do
-    local w = Mentions(it.title .. " " .. it.text, { "farmeo", "farmeos", "web", "comunidad", "membresía", "app" })
+    local w = Mentions(it.title .. " " .. it.text, { "comunidad", "membresía", "miembros", "socios", "premium",
+      "suscripción", "pago", "pagos" })
     expect(not w, "las novedades de la " .. newest.version .. " hablan de «" .. tostring(w) .. "»: " .. it.title)
   end
+end)
+
+-- (farm-app-note-clickable) La app de Windows es gratis y ya está publicada: la novedad de Farmeo
+-- la nombra (sin enlace, sin membresía ni pagos), para que se sepa de dónde salen otros spots
+test("la novedad de Farmeo de la última versión nombra la app", function()
+  local newest = ES.WHATS_NEW[1]
+  local farm
+  for _, it in ipairs(newest.items) do
+    if it.title == "Nueva pestaña: Farmeo" then farm = it end
+  end
+  expect(farm, "sin la novedad de Farmeo en la " .. newest.version)
+  expect(Mentions(farm.text, { "app" }), "la novedad de Farmeo no nombra la app: " .. farm.text)
+  expect(not farm.text:find("http", 1, true), "la novedad lleva un enlace")
 end)
 
 test("la copia del desarrollador (con DevTools.lua): con Farmeo y el botón Exportar a la web", function()

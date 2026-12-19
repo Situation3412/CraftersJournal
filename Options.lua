@@ -17,8 +17,8 @@ local L = ES.L
 --   ES.db.noVendorWindow   = true: no sale la ventana junto al vendedor
 --   ES.db.noCraftWindow    = true: no sale la ventana de Ganar dinero junto a la
 --                            ventana de una profesión (CraftWindowUI.lua)
---   ES.db.noFarmZoneNotice = true: sin el aviso en el chat al entrar en una zona de
---                            farmeo (FarmUI.lua, CheckZone)
+--   ES.db.noAppPromo       = true: sin el aviso de la app de Windows bajo Escanear
+--                            (HeaderUI.lua, CreateAppPromo)
 --   ES.db.noCraftStop      = true: no se para la fabricación en serie al llegar al tope
 --                            del rango o al final de la ruta (ES:CheckCraftStop)
 --   ES.db.noAuctionWindows = true: no sale sola la lista de compra junto a la AH; el
@@ -26,10 +26,9 @@ local L = ES.L
 --   ES.db.noAuctionSellWindow = true: no sale la ventana de vender en la AH lo de tus
 --                            bolsas (AuctionSellUI.lua). Antes iba con noAuctionWindows:
 --                            quien la tenía desactivada sigue sin las dos (ver Migrate)
---   ES.db.noPostConfirm    = true: anunciar en la AH sin preguntar antes (AuctionSellUI.lua,
---                            Sell.Post). Se apaga también con "No volver a preguntar"
---   ES.db.noOldPricesConfirm = true: anunciar con precios de hace más de una hora sin
---                            preguntar si escaneas antes (AuctionSellUI.lua, Sell.Post)
+--   ES.db.noBulkConfirm    = true: Vender todo / Comprar todo junto al vendedor y vender al
+--                            vendedor desde el Inventario, sin preguntar antes (VendorUI.lua,
+--                            InventoryUI.lua). Se apaga también con "No volver a mostrar"
 --   ES.db.noScanButtons    = true: «Esconder el botón Escanear»: sin el botón Escanear de
 --                            la cabecera (UI.lua, PlaceScanButtons); el de encima de la AH
 --                            sale siempre. CurseForge: ya tenían el de Auctionator. Solo
@@ -41,6 +40,13 @@ local L = ES.L
 --                            General, «Modo de escaneo»: dos casillas, Auctionator o
 --                            Crafter's Journal; sin Auctionator, la suya en gris
 -- Todas salen por defecto (es lo normal del addon), salvo protectGear; la primera vez que sale cada ventana se dice en el chat que se puede quitar aquí (ES:WindowTip)
+-- (simplify-addon-options, Bruno 18-12: menos opciones. Quitadas: el aviso de zona de
+-- farmeo, el historial de oro (se apunta siempre), confirmar al anunciar y avisar con
+-- precios viejos (anunciar ya comprueba el precio en la AH), la duración de las subastas
+-- (está en la ventana de vender), el tamaño de las tandas (50), «Precios viejos a partir
+-- de» (6 h), usar la demanda de TSM y los precios de Auctionator o TSM (siempre, si los
+-- tienes) y el precio al apuntar en Inversiones (la ventana recuerda lo último elegido).
+-- Las tres confirmaciones de vender o comprar de golpe son ahora una: noBulkConfirm)
 ---------------------------------------------------------------------------
 
 function ES:VendorWindowOn() return not (self.db and self.db.noVendorWindow) end
@@ -57,6 +63,16 @@ function ES:MigrateWindowOptions()
   -- guardado no se pasa a ella, se borra)
   db.noAHButton = nil
   db.scanButtons = nil -- (de una prueba en la que venían desactivados por defecto)
+  -- (los umbrales de la demanda de TSM: sus deslizadores ya no están en las opciones, así
+  -- que un valor guardado no se podría deshacer; vuelven los de por defecto)
+  db.tsmMinSold, db.tsmMinRate = nil, nil
+  -- (simplify-addon-options: opciones quitadas; lo guardado no se podría deshacer)
+  db.noFarmZoneNotice, db.noGoldBook, db.noPostConfirm, db.noOldPricesConfirm = nil, nil, nil, nil
+  db.batchCrafts, db.scanStaleMinutes, db.noTsmDemand, db.noAddonPrices = nil, nil, nil, nil
+  -- (las tres confirmaciones de vender o comprar de golpe, ahora una: sin preguntar solo
+  -- si ya no preguntaba ninguna de las tres)
+  if db.noSellAllConfirm and db.noBuyAllConfirm and db.noInventorySellConfirm then db.noBulkConfirm = true end
+  db.noSellAllConfirm, db.noBuyAllConfirm, db.noInventorySellConfirm = nil, nil, nil
   if db.sellWindowSplit then return end
   db.sellWindowSplit = true
   if db.noAuctionWindows and db.noAuctionSellWindow == nil then db.noAuctionSellWindow = true end
@@ -207,8 +223,8 @@ function ES:WindowTip(kind)
 end
 function ES:CraftWindowOn() return not (self.db and self.db.noCraftWindow) end
 
--- Duración fija de las subastas que anuncia el addon (ES.db.auctionHours: 2, 8 o 24), o
--- nil si es automática (la de por defecto: el Inventario y la ventana de vender eligen
+-- Duración fija de las subastas que anuncia el addon (ES.db.auctionHours: 2, 8 o 24, se
+-- elige en la ventana de vender en la AH: AuctionSellUI.lua), o nil si es automática (la de por defecto: el Inventario y la ventana de vender eligen
 -- 24 h o 8 h según las alertas; la ruta, 24 h).
 -- CurseForge: querían anunciar siempre a 2 h en vez de 8
 local AUCTION_HOURS = { [2] = true, [8] = true, [24] = true }
@@ -267,6 +283,18 @@ local OPTIONS = {
     desc = "En la cabecera de la ventana, junto a Informar: un código con tu ruta para verla en la web, fuera del juego. También se oculta desde su ventana.",
     get = function() return not ES.db.noExportButton end,
     set = function(on) ES:SetExportButtonHidden(not on) ES:ApplyOptions("noExportButton", on) end },
+  -- Aviso de la app de Windows bajo Escanear (HeaderUI.lua, CreateAppPromo). Se guarda en
+  -- ES.db.noAppPromo (desmarcada = true); también se oculta con la casilla de su ventana
+  { key = "noAppPromo", cat = "general", label = "Aviso de la app de Crafter's Journal",
+    available = function() return ES.WebEnabled() end,
+    desc = "Bajo Escanear, en la cabecera: dónde descargar la app. No sale si ya la tienes.",
+    get = function() return not ES.db.noAppPromo end,
+    set = function(on) ES:SetAppPromoHidden(not on) ES:ApplyOptions("noAppPromo", on) end },
+  -- Sin el cobre en lo que vale 1 de oro o más (ES.HideCopper, UI.lua): en todo el addon
+  { key = "hideCopper", cat = "general", label = "Ocultar el cobre cuando hay oro",
+    desc = "En todo el addon, las cantidades de 1 de oro o más salen sin el cobre (redondeadas a la plata): 12g 35s en vez de 12g 34s 87c.",
+    get = function() return ES.db.hideCopper ~= false end, -- (activada por defecto; Bruno: «la dejamos pulsada para todos»)
+    set = function(on) if on then ES.db.hideCopper = nil else ES.db.hideCopper = false end ES:ApplyOptions("hideCopper", on) ES:RefreshMoney() end },
   { key = "noChatAlerts", cat = "general", label = "Avisos en el chat",
     desc = "Tras un escaneo: recetas de botín que te faltan y están en la AH, y si tu ruta empezada cuesta bastante más con los precios nuevos. Desactivados, la ruta lo sigue diciendo en su línea de estado." },
   -- Modo de escaneo (Scanner.UsesAuctionator): con Auctionator o solo con Crafter's
@@ -289,15 +317,13 @@ local OPTIONS = {
     } },
   -- Lista de compra
   { key = "noAuctionWindows", cat = "shopping", label = "Lista de compra junto a la Casa de Subastas",
-    desc = "Al abrir la AH: los materiales de tu ruta que te faltan, para comprarlos. Desactivada, se sigue pudiendo abrir con el botón de encima de la AH." },
-  -- Tamaño de la tanda en verde (Planner.BatchCrafts): la compra por tramos en las
-  -- recetas verdes compra para unas tantas fabricaciones; al gastarlas, la siguiente
-  { key = "batchCrafts", cat = "shopping", kind = "slider", label = "Tamaño de las tandas (recetas verdes)",
-    desc = "En verde no todas las fabricaciones suben punto: la ruta compra para unas tantas y, al gastarlas, la siguiente. Más grande, menos viajes a la AH; más pequeña, menos material de sobra si tienes suerte.",
-    steps = ES.Planner.BATCH_STEPS, default = ES.Planner.BATCH_CRAFTS,
-    text = function(v) return string.format(L["%d fabricaciones"], v) end,
-    enabled = function() return true end,
-    apply = function() if ES.RefreshAllViews then ES:RefreshAllViews() end ES:ApplyOptions() end },
+    desc = "Al abrir la AH: lo que te falta para tu ruta o para el lote de Ganar dinero, para comprarlo. Desactivada, se sigue pudiendo abrir con el botón de encima de la AH." },
+  -- Cuánto se compra en amarillo y verde (openspec buy-cushion; Planner.BuyCushion). Solo
+  -- aquí: Optimista y la fila de la pestaña Ruta se quitaron (openspec remove-lucky-cushion)
+  { key = "buyCushion", cat = "shopping", kind = "segmented", label = "Cuánto compras en amarillo y verde",
+    desc = "En amarillo y verde no todas las fabricaciones suben punto. Segura: con margen, casi nunca vuelves a comprar. Media: lo de media, menos sobrante a cambio de algún viaje más a la AH. La ruta y su coste no cambian.",
+    choices = { { value = "safe", text = "Segura" }, { value = "mean", text = "Media" } },
+    default = "safe", apply = function(v) ES:SetBuyCushion(v or ES.db.buyCushion or "safe") end },
   -- Casa de Subastas
   -- Esconder el botón Escanear de la cabecera (marcada = escondido; se guarda en
   -- ES.db.noScanButtons). El de encima de la AH, que abre el addon, sale siempre. Solo en
@@ -313,63 +339,32 @@ local OPTIONS = {
   -- abrir el addon (ES.db.ahButtonScan, ES:AHButtonScans): siempre que se pueda, solo con
   -- precios viejos (por defecto) o nunca (escanear solo con Escanear de la cabecera)
   { key = "ahButtonScan", cat = "auction", kind = "segmented", label = "Escanear al abrir el addon desde la AH",
-    desc = "Qué hace el botón de encima de la AH, además de abrir el addon. Siempre: escanea cada vez que se pueda (el servidor deja un escaneo completo cada 15 min). Si hace falta: solo si no hay precios o son más viejos que lo elegido en «Precios viejos a partir de». Nunca: solo abre el addon; escaneas tú con Escanear en la cabecera.",
+    desc = "Qué hace el botón de encima de la AH, además de abrir el addon. Siempre: escanea cada vez que se pueda (el servidor deja un escaneo completo cada 15 min). Si hace falta: solo si no hay precios o tienen más de 6 h. Nunca: solo abre el addon; escaneas tú con Escanear en la cabecera.",
     choices = { { value = "always", text = "Siempre" }, { value = "stale", text = "Si hace falta" }, { value = "never", text = "Nunca" } },
     default = "stale", apply = function() if ES.RefreshScanButtons then ES:RefreshScanButtons() end end },
-  -- (choose-scan-stale-minutes) A partir de cuántos minutos los precios están viejos
-  -- (ES.db.scanStaleMinutes, CommunityPrices.StaleSeconds): el botón de la AH escanea en «Si
-  -- hace falta» y brilla, y el verde de su edad. Los precios son el escaneo con el que
-  -- trabaja el addon (ES:CurrentScan): el tuyo o el compartido, si es más nuevo
-  { key = "scanStaleMinutes", cat = "auction", kind = "slider", label = "Precios viejos a partir de",
-    desc = "Con precios más viejos que esto (tu escaneo o los compartidos, los más nuevos), el botón de encima de la AH brilla y, en «Si hace falta», escanea al pulsarlo. Más corto, escaneas más a menudo; más largo, aprovechas más tiempo los precios que ya tienes.",
-    steps = ES.CommunityPrices.STALE_STEPS, default = ES.CommunityPrices.STALE_MINUTES,
-    text = function(v) return ES.CommunityPrices.MinutesText(v) end,
-    enabled = function() return ES:AHButtonScanMode() ~= "always" end,
-    apply = function() if ES.RefreshScanButtons then ES:RefreshScanButtons() end end },
   { key = "noAuctionSellWindow", cat = "auction", label = "Vender en la AH desde tus bolsas",
     desc = "Al abrir la AH: una ventana con lo de tus bolsas que se vende mejor en la AH. Clic en una fila para anunciarlo." },
-  { key = "noPostConfirm", cat = "auction", label = "Confirmar antes de anunciar en la AH",
-    desc = "Al anunciar más de una unidad de golpe (ventana de vender, Inventario, ruta), pregunta antes cuántas y a qué precio. Así un clic sin querer no anuncia un montón." },
   -- Modo seguro para mando (ES:GamepadSafe, AuctionUI.lua): por defecto apagado. Se
   -- guarda en ES.db.gamepadSafe (marcada = true)
-  -- Precios viejos al anunciar (AuctionSellUI.lua, Sell.Post): ES.db.noOldPricesConfirm
-  { key = "noOldPricesConfirm", cat = "auction", label = "Avisar al anunciar con precios viejos",
-    desc = "Si el último escaneo de la AH es de hace más de una hora, antes de anunciar pregunta si anuncias igual o escaneas antes: otros vendedores pueden haber bajado el precio." },
   { key = "gamepadSafe", cat = "auction", label = "Modo seguro para mando",
     desc = "Solo si juegas con mando y, tras comprar en la AH desde la Lista de compra, el mando deja de funcionar hasta el /reload. Marcada, el addon solo escribe el nombre del material en la búsqueda de la AH: pulsas Buscar, eliges el objeto y pones la cantidad tú. Desmarcada (lo normal), abre la compra con la cantidad puesta.",
     get = function() return ES.db.gamepadSafe == true end,
     set = function(on) ES.db.gamepadSafe = on or nil ES:ApplyOptions("gamepadSafe", on) end },
-  -- Duración de las subastas (ES:AuctionHours): automática o fija; con ella se calculan
-  -- también el depósito y si compensa la AH (InventoryUI.lua)
-  { key = "auctionHours", cat = "auction", kind = "segmented", label = "Duración de las subastas",
-    desc = "Automática: 24 h lo que se vende bien y 8 h lo dudoso (si caduca, pierdes menos depósito). O la misma siempre: más corta, depósito más barato y vuelves a anunciar antes. Vale para la ventana de vender, el Inventario y la ruta.",
-    choices = { { value = "auto", text = "Automática" }, { value = 2, text = "2 h" }, { value = 8, text = "8 h" }, { value = 24, text = "24 h" } },
-    default = "auto", apply = function() ES:ApplyOptions("auctionHours") end },
   -- Vendedor
   { key = "noVendorWindow", cat = "vendor", label = "Ventana junto al vendedor",
     desc = "Al abrir un vendedor: lo que te falta de la lista de compra y lo que puedes venderle, con los botones Comprar todo y Vender todo." },
-  -- Confirmar antes de las acciones de golpe (ES:Confirm, UI.lua): su casilla "No volver
-  -- a mostrar este aviso" las apaga; aquí se vuelven a encender
-  { key = "noSellAllConfirm", cat = "vendor", label = "Confirmar antes de Vender todo",
-    desc = "Al pulsar Vender todo en la ventana junto al vendedor, pregunta antes qué vende y por cuánto." },
-  { key = "noBuyAllConfirm", cat = "vendor", label = "Confirmar antes de Comprar todo",
-    desc = "Al pulsar Comprar todo en la ventana junto al vendedor, pregunta antes cuántos materiales compra y por cuánto." },
+  -- Confirmar antes de las acciones de golpe (ES:Confirm, UI.lua): Vender todo y Comprar
+  -- todo de la ventana junto al vendedor y vender al vendedor desde el Inventario. Eran
+  -- tres casillas (simplify-addon-options: una). Su casilla "No volver a mostrar" la apaga
+  { key = "noBulkConfirm", cat = "vendor", label = "Confirmar antes de comprar o vender de golpe",
+    desc = "Al pulsar Vender todo o Comprar todo en la ventana junto al vendedor, o vender al vendedor desde la pestaña Inventario, pregunta antes qué compra o vende y por cuánto." },
   -- Inventario (qué se propone vender: también la ventana del vendedor)
   -- (por defecto desactivada: se propone todo y lo tuyo lo apartas con clic derecho)
   { key = "protectGear", cat = "inventory", label = "No vender tu equipo",
     desc = "Activado, el equipo ligado a ti (tu otro equipo, lo de las misiones) y el de los conjuntos del gestor de equipo no se propone vender (ni Vender todo lo vende); los verdes sin ligar de botín, lo que fabricas y lo gris, sí. Desactivado, se propone todo: lo que quieras guardar, clic derecho y no se vende nunca.",
     get = function() return ES.db.protectGear == true end,
     set = function(on) ES.db.protectGear = on or nil ES:ApplyOptions("protectGear", on) end },
-  { key = "noInventorySellConfirm", cat = "inventory", label = "Confirmar antes de vender todo al vendedor",
-    desc = "Al pulsar el botón de vender al vendedor de la pestaña Inventario, pregunta antes cuántos objetos vende y por cuánto." },
-  { key = "noAddonPrices", cat = "inventory", label = "Usar los precios de Auctionator o TSM",
-    desc = "Si tu escaneo no tiene un objeto de tus bolsas, se usa el precio que guarda Auctionator o TSM para decidir si va a la AH o al vendedor. Tu escaneo siempre manda." },
-  -- Inversiones (Invest.lua; la cartera es siempre de la cuenta: todos tus personajes).
-  -- Cómo se escribe el precio al apuntar una compra o venta (InvestUI.lua, OpenEntry):
-  -- el total (por defecto) o por unidad; en la ventana se cambia para cada una
-  { key = "investPriceMode", cat = "invest", kind = "segmented", label = "Precio al apuntar una compra o venta",
-    desc = "Lo que escribes en el precio: el total (lo que pagaste por todo) o el precio por unidad. En la ventana de compra o venta lo puedes cambiar cada vez.",
-    choices = { { value = "total", text = "Total" }, { value = "unit", text = "Por unidad" } }, default = "total" },
+  -- Inversiones (Invest.lua; la cartera es siempre de la cuenta: todos tus personajes)
   -- Borrar un movimiento (su X en el detalle) pregunta antes (InvestUI.lua, ES:Confirm)
   { key = "noInvestDeleteConfirm", cat = "invest", label = "Confirmar antes de borrar un movimiento",
     desc = "Al pulsar la X de una compra o venta en el detalle de un objeto, pregunta antes de borrarla." },
@@ -388,37 +383,9 @@ local OPTIONS = {
   -- (desmarcada = true: sigue fabricando todas las que pediste)
   { key = "noCraftStop", cat = "professions", label = "Parar de fabricar al llegar al tope o al final de la ruta",
     desc = "Al subir un punto: si llegas al tope de tu rango (75 sin Oficial, 150 sin Experto...) o al final de la ruta empezada, se para la fabricación en serie y se dice en el chat por qué. Desactivada, se fabrican todas las que pediste aunque ya no suban nada." },
-  -- Farmeo: el aviso en el chat al entrar en una zona con farmeos conocidos
-  -- (FarmUI.CheckZone). Se guarda en ES.db.noFarmZoneNotice (desmarcada = true)
-  -- (en desarrollo: solo con Farmeo encendido, ES.FarmEnabled en Core.lua)
-  { key = "noFarmZoneNotice", cat = "general", label = "Avisar al entrar en una zona de farmeo",
-    available = function() return ES.FarmEnabled() end,
-    desc = "Al entrar en una zona con farmeos conocidos (los publicados o los tuyos), lo dice en el chat con lo que rinde por hora. Una vez por zona en cada sesión de juego." },
   -- Ganar dinero (la ventana junto a la profesión enseña lo que propone esa pestaña)
   { key = "noCraftWindow", cat = "earn", label = "Ventana junto a la profesión",
     desc = "Al abrir una profesión: lo que la pestaña Ganar dinero propone fabricar de esa profesión. Clic en una fila para fabricarlo." },
-  -- (Market.lua: una señal más de mercado y tope del lote; sin TSM no hace nada)
-  { key = "noTsmDemand", cat = "earn", label = "Usar la demanda de TSM",
-    desc = "Si tienes TSM con su app de escritorio: cuántos se venden al día en la región y qué parte de lo que se anuncia se vende. Es una alerta más de mercado y no se proponen más de los que se venden en 2 días. Tus escaneos siguen mandando.",
-    set = function(on)
-      ES.db.noTsmDemand = (not on) or nil
-      ES.Market.ClearTSM()
-      if ES.Earn and ES.Earn.Clear then ES.Earn:Clear(true) end
-      if ES.RefreshAllViews then ES:RefreshAllViews() end
-      ES:ApplyOptions("noTsmDemand", on)
-    end },
-  -- Umbrales de la demanda de TSM (Market.TSMMinSold / TSMMinRate): deslizadores por
-  -- escalones; en gris si no se usa TSM
-  { key = "tsmMinSold", cat = "earn", kind = "slider", label = "Demanda de TSM: vendidos al día, mínimo",
-    desc = "Por debajo, alerta de poca demanda (y no se propone aprender la receta). Cuenta toda la región: tu reino vende como mucho eso.",
-    steps = ES.Market.TSM_SOLD_STEPS, default = ES.Market.TSM_MIN_SOLD,
-    text = function(v) return v > 0 and string.format(L["%s al día"], ES.Market.Dec(v)) or L["No cuenta"] end,
-    enabled = function() return not ES.db.noTsmDemand end },
-  { key = "tsmMinRate", cat = "earn", kind = "slider", label = "Demanda de TSM: tasa de venta mínima",
-    desc = "Qué parte de lo que se anuncia acaba vendiéndose (1 = todo). Por debajo, alerta de poca demanda.",
-    steps = ES.Market.TSM_RATE_STEPS, default = ES.Market.TSM_MIN_RATE,
-    text = function(v) return v > 0 and ES.Market.Dec(v) or L["No cuenta"] end,
-    enabled = function() return not ES.db.noTsmDemand end },
 }
 
 -- Cambió un umbral de mercado: Ganar dinero y lo que dependa de las alertas, de nuevo
@@ -497,99 +464,9 @@ local function CreateCheck(page, o)
   cb:SetScript("OnClick", function(self)
     local on = self:GetChecked() and true or false
     if o.set then o.set(on) else ES:SetOption(o.key, on) end
-    if page.Refresh then page:Refresh() end -- (un deslizador puede depender de ella)
+    if page.Refresh then page:Refresh() end -- (otra fila puede depender de ella: en gris)
   end)
   return cb
-end
-
--- Un deslizador por escalones (o.kind == "slider"): nombre, valor elegido a la
--- derecha, qué hace y la barra. Guarda ES.db[o.key] (el valor del escalón; nada si es
--- el de por defecto). o = { steps, default, text(v), enabled() }
-local SLIDER_W = 240
-local function SliderIndex(o)
-  local v = ES.db[o.key]
-  if type(v) ~= "number" then v = o.default end
-  local best = 1
-  for i, s in ipairs(o.steps) do if s <= v + 1e-9 then best = i end end
-  return best
-end
-
-local function CreateSlider(page, o)
-  local row = CreateFrame("Frame", nil, page)
-  row:SetSize(CONTENT_W, 60)
-  row.option, row.isSlider = o, true
-  row.label = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  row.label:SetPoint("TOPLEFT", 32, -5)
-  row.label:SetWidth(DESC_W)
-  row.label:SetJustifyH("LEFT")
-  row.desc = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  row.desc:SetPoint("TOPLEFT", row.label, "BOTTOMLEFT", 0, -5)
-  row.desc:SetWidth(DESC_W)
-  row.desc:SetJustifyH("LEFT")
-  row.desc:SetTextColor(0.78, 0.74, 0.66)
-  local slider = CreateFrame("Slider", nil, row, "BackdropTemplate")
-  slider:SetSize(SLIDER_W, 16)
-  slider:SetPoint("TOPLEFT", row.desc, "BOTTOMLEFT", 0, -8)
-  slider:SetOrientation("HORIZONTAL")
-  slider:SetBackdrop({
-    bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
-    edgeFile = "Interface\\Buttons\\UI-SliderBar-Border", edgeSize = 8,
-    insets = { left = 3, right = 3, top = 6, bottom = 6 },
-  })
-  slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-  slider:SetMinMaxValues(1, #o.steps)
-  slider:SetValueStep(1)
-  if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
-  slider:EnableMouseWheel(true)
-  row.slider = slider
-  row.value = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  row.value:SetPoint("LEFT", slider, "RIGHT", 12, 0)
-
-  -- Elegir el escalón i: se guarda y se aplica (true si cambió)
-  function row.Set(i)
-    i = math.max(1, math.min(#o.steps, i))
-    local v = o.steps[i]
-    local was = ES.db[o.key]
-    ES.db[o.key] = (math.abs(v - o.default) > 1e-9) and v or nil
-    row.value:SetText(o.text(v))
-    if was == ES.db[o.key] then return false end
-    if o.apply then o.apply() else ApplyMarketSetting() end
-    return true
-  end
-  -- (al soltar o tras un momento quieto: arrastrar no recalcula en cada escalón)
-  local pending, wanted
-  slider:SetScript("OnValueChanged", function(self, value)
-    if row.syncing then return end
-    wanted = math.floor(value + 0.5)
-    row.value:SetText(o.text(o.steps[math.max(1, math.min(#o.steps, wanted))]))
-    if not pending and C_Timer then
-      pending = true
-      C_Timer.After(0.25, function() pending = nil row.Set(wanted) end)
-    end
-  end)
-  slider:SetScript("OnMouseWheel", function(self, delta)
-    if not o.enabled() then return end
-    self:SetValue(math.max(1, math.min(#o.steps, SliderIndex(o) + (delta > 0 and 1 or -1))))
-  end)
-
-  -- Textos, valor guardado y si se puede tocar; devuelve lo que mide la fila
-  function row.Refresh()
-    row.label:SetText(L[o.label])
-    row.desc:SetText(L[o.desc])
-    local i = SliderIndex(o)
-    row.value:SetText(o.text(o.steps[i]))
-    row.syncing = true
-    slider:SetValue(i)
-    row.syncing = nil
-    local on = o.enabled()
-    slider:EnableMouse(on)
-    slider:SetAlpha(on and 1 or 0.4)
-    row.label:SetAlpha(on and 1 or 0.5)
-    row.value:SetAlpha(on and 1 or 0.5)
-    local descH = tonumber(row.desc:GetStringHeight()) or 0
-    return 5 + 14 + 5 + descH + 8 + 16 + 4
-  end
-  return row
 end
 
 -- Un selector de segmentos (o.kind == "segmented"): nombre, qué hace y, debajo, un botón
@@ -784,7 +661,7 @@ local function RefreshPage(page)
     local o = cb.option
     cb:ClearAllPoints()
     cb:SetPoint("TOPLEFT", 6, y)
-    if cb.isSlider or cb.isRow then
+    if cb.isRow then
       local h = cb.Refresh()
       cb:SetHeight(h)
       y = y - h - 14
@@ -903,20 +780,44 @@ local function CreateWindow()
   discord:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
   discord.icon = discord:CreateTexture(nil, "OVERLAY")
   discord.icon:SetTexture("Interface\\ChatFrame\\UI-ChatIcon-Chat-Up")
-  discord.icon:SetSize(22, 22)
-  discord.icon:SetPoint("LEFT", 8, 0)
+  -- (fit-ui-texts: icono y márgenes un poco menores para que quepan los textos en 4 idiomas)
+  discord.icon:SetSize(18, 18)
+  discord.icon:SetPoint("LEFT", 6, 0)
   discord.title = discord:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  discord.title:SetPoint("TOPLEFT", discord.icon, "TOPRIGHT", 6, 1)
-  discord.title:SetPoint("RIGHT", -6, 0)
+  discord.title:SetPoint("TOPLEFT", discord.icon, "TOPRIGHT", 5, 3)
+  discord.title:SetPoint("RIGHT", -4, 0)
   discord.title:SetJustifyH("LEFT")
   discord.title:SetWordWrap(false)
   discord.sub = discord:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   discord.sub:SetPoint("TOPLEFT", discord.title, "BOTTOMLEFT", 0, -3)
-  discord.sub:SetPoint("RIGHT", -6, 0)
+  discord.sub:SetPoint("RIGHT", -4, 0)
   discord.sub:SetJustifyH("LEFT")
   discord.sub:SetWordWrap(false)
   discord.sub:SetTextColor(0.78, 0.76, 0.72)
   discord:SetScript("OnClick", function() ES:ShowReportDialog("join") end)
+
+  -- (add-coffee-link) Al lado, abajo a la derecha y discreta: una taza para invitar a un
+  -- café; abre la misma ventana con el enlace para copiarlo. Nada salta solo
+  local coffee = CreateFrame("Button", nil, f.side)
+  f.coffeeButton = coffee
+  coffee:SetSize(20, 20)
+  coffee:SetPoint("BOTTOMRIGHT", -8, 5)
+  coffee:SetAlpha(0.8)
+  coffee.icon = coffee:CreateTexture(nil, "OVERLAY")
+  coffee.icon:SetTexture(ES.COFFEE_ICON)
+  coffee.icon:SetAllPoints()
+  coffee:SetScript("OnClick", function() GameTooltip:Hide() ES:ShowReportDialog("coffee") end)
+  coffee:SetScript("OnEnter", function(self)
+    self:SetAlpha(1)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:AddLine(L["Invítame a un café"])
+    GameTooltip:AddLine(L["Clic: el enlace para copiarlo."], 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  coffee:SetScript("OnLeave", function(self)
+    self:SetAlpha(0.8)
+    GameTooltip:Hide()
+  end)
 
   -- Derecha: nombre de la categoría, línea dorada y sus casillas
   f.body = Box(f, 0.18, 0.14, 0.10, 0.95)
@@ -959,8 +860,7 @@ local function CreateWindow()
     -- (las de algo apagado, con `available`, no salen: las de Farmeo, ES.FarmEnabled)
     if not o.available or o.available() then
       local page = f.pages[o.cat] or f.pages.general
-      local cb = o.kind == "slider" and CreateSlider(page, o)
-        or o.kind == "segmented" and CreateSegmented(page, o)
+      local cb = o.kind == "segmented" and CreateSegmented(page, o)
         or o.kind == "radio" and CreateRadio(page, o)
         or o.kind == "hide" and CreateHideList(page, o) or CreateCheck(page, o)
       page.checks[#page.checks + 1] = cb
@@ -995,7 +895,7 @@ local function CreateWindow()
     self.title:SetText("Crafter's Journal" .. ES.SEP .. L["Opciones"])
     for i, b in ipairs(self.categoryButtons) do b.text:SetText(L[CATEGORIES[i].label]) end
     self.discordButton.title:SetText(L["Únete a nuestro Discord"])
-    self.discordButton.sub:SetText(L["Ideas, errores y novedades"])
+    self.discordButton.sub:SetText(L["Ideas, fallos, novedades"])
     local version = ES.AddonVersion and ES.AddonVersion()
     self.version:SetText(version and string.format(L["Versión %s"], version) or "")
     self:SelectCategory(self.selected or "general")

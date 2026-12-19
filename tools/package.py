@@ -13,6 +13,7 @@ Uso: python tools/package.py [versión]   -> dist/CraftersJournal-<versión>.zip
      (por ejemplo python tools/package.py 0.64.0; sin versión hace falta git en el PATH)
 Pasa las pruebas antes (python tools/build_data.py).
 """
+import fnmatch
 import re
 import subprocess
 import sys
@@ -24,10 +25,14 @@ NAME = "CraftersJournal"
 IGNORE_DIRS = {"tools", "docs", "dist", ".github", ".git", "__pycache__", "openspec"}
 IGNORE_EXT = {".py", ".md", ".pyc"}
 # Herramientas del desarrollador y los bancos del asistente (apagados), que aún no se
-# publican (como en .pkgmeta). El asistente de ruta sí (beta). Y los datos de Farmeo
-# (Data/FarmSpawns.lua, Data/MapOverlays.lua): Farmeo aún solo existe con DevTools.lua
-IGNORE_FILES = {"DevTools.lua", "Data/Bankers.lua", "Data/FarmSpawns.lua", "Data/MapOverlays.lua"}
+# publican (como en .pkgmeta). El asistente de ruta sí (beta), y los datos de Farmeo
+# (Data/FarmSpawns.lua, Data/MapOverlays.lua) desde la 0.79.0
+IGNORE_FILES = {"DevTools.lua", "Data/Bankers.lua"}
 IGNORE_PREFIXES = ()
+# Los informes de tools/earn_audit.py (con tus precios): git los ignora y CurseForge no
+# los ve, pero están en la carpeta. Además, todo lo que git ignora se queda fuera
+# (git check-ignore); esto vale aunque no haya git
+IGNORE_GLOBS = ("earn_audit_*.txt",)
 # Como BigWigsMods/packager: en el .toc se quita lo que va entre estas dos líneas
 DO_NOT_PACKAGE = re.compile(r"^#@do-not-package@\s*$.*?^#@end-do-not-package@\s*$\n?", re.M | re.S)
 
@@ -38,7 +43,19 @@ def published(path):
         return False
     if rel.as_posix() in IGNORE_FILES or rel.as_posix().startswith(IGNORE_PREFIXES):
         return False
+    if any(fnmatch.fnmatch(rel.name, pat) for pat in IGNORE_GLOBS):
+        return False
     return path.suffix not in IGNORE_EXT
+
+
+def git_ignored(files):
+    """Los archivos de la lista que git ignora (vacío si no hay git)."""
+    try:
+        out = subprocess.run(["git", "check-ignore", "--stdin"], cwd=ROOT, capture_output=True, text=True,
+                             input="\n".join(p.relative_to(ROOT).as_posix() for p in files))
+    except OSError:
+        return set()
+    return {ROOT / line.strip() for line in out.stdout.splitlines() if line.strip()}
 
 
 VERSION_RE = re.compile(r"^\d+(\.\d+)+$")
@@ -74,6 +91,8 @@ def main():
     dest = ROOT / "dist" / f"{NAME}-{version}.zip"
     dest.parent.mkdir(exist_ok=True)
     files = sorted(p for p in ROOT.rglob("*") if p.is_file() and published(p))
+    ignored = git_ignored(files)
+    files = [p for p in files if p not in ignored]
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
         for p in files:
             arc = f"{NAME}/{p.relative_to(ROOT).as_posix()}"
@@ -92,10 +111,15 @@ def main():
             "DevTools.lua se ha colado en el zip"
         assert "Bankers" not in toc_out and not any("Bankers" in n for n in z.namelist()), \
             "los bancos del asistente (aún sin publicar) se han colado en el zip"
+        assert not any("earn_audit_" in n for n in z.namelist()), "un informe de earn_audit se ha colado en el zip"
         # El asistente sí va: su archivo, su línea del .toc, los buzones y sus iconos
         for need in ("Assistant.lua", "Data/Mailboxes.lua", "Media/Assistant/HelpBig.tga"):
             assert f"{NAME}/{need}" in z.namelist(), f"falta {need} en el zip"
         assert "Assistant.lua" in toc_out and "Mailboxes.lua" in toc_out, "falta el asistente en el .toc del zip"
+        # Farmeo y sus datos (desde la 0.79.0)
+        for need in ("Farm.lua", "FarmUI.lua", "FarmData.lua", "Data/FarmSpawns.lua", "Data/MapOverlays.lua"):
+            assert f"{NAME}/{need}" in z.namelist(), f"falta {need} en el zip"
+        assert "FarmSpawns.lua" in toc_out and "MapOverlays.lua" in toc_out, "faltan los datos de Farmeo en el .toc del zip"
     print(f"{dest} ({dest.stat().st_size // 1024} KB, {len(names)} archivos, versión {version})")
 
 

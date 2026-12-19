@@ -245,9 +245,17 @@ function Inventory:List()
       if fair.inflated then
         local d = ES.Market:Demand(id)
         if not (d.known and d.flag) then
-          e.tryRise, listPrice = true, math.max(1, fair.current - 1)
+          e.tryRise, listPrice = true, math.max(1, math.floor(fair.current)) -- (igualar)
           if verdict == "good" then verdict = "watch" end -- (unas pocas, con el riesgo del depósito)
         end
+      end
+      -- Con el precio ya comprobado en la AH (el primer clic de anunciar: Sell.Post), el
+      -- de ahora: la fila dice lo que de verdad se cobra
+      -- (la última comprobada, aunque tenga más de 30 s: Earn.LiveLast. Si no, lo que pasó
+      -- al vendedor volvía a la AH un momento cada 30 s y desaparecía otra vez)
+      local live = ES.Earn and ES.Earn.LiveLast and ES.Earn.LiveLast(id)
+      if live and listPrice and ES.AuctionSell and ES.AuctionSell.LivePrice then
+        listPrice, e.live = ES.AuctionSell.LivePrice(listPrice, live), live
       end
       -- (o la fijada en las opciones: ES:AuctionHours; el depósito y el riesgo, con ella)
       e.hours = ES:AuctionHours() or (verdict == "good" and AH_HOURS_GOOD or AH_HOURS_RISKY)
@@ -369,6 +377,7 @@ function ES.UI.ListPage(page, title, icon, stats)
   page.content = CreateFrame("Frame", nil, scroll)
   page.content:SetSize(ES.UI.LIST_WIDTH, 1)
   scroll:SetScrollChild(page.content)
+  page.listScroll = scroll -- (para la página que tiene que subirla: el detalle del Farmeo)
   page.rows = {}
   page.empty = Label(page.content, "", "GameFontDisable")
   page.empty:SetPoint("TOP", 0, -30)
@@ -398,7 +407,7 @@ local function Tooltip(e, noActions)
       GameTooltip:AddLine(string.format(L["Guarda %d: las necesitan tus rutas empezadas."], e.keep), 0.4, 1, 0.4, true)
     end
     if e.ahN > 0 then
-      GameTooltip:AddDoubleLine(string.format(L["%d en la AH a %s"], e.ahN, ES.Money(e.listPrice)),
+      GameTooltip:AddDoubleLine(string.format(L["%d en la AH a %s"], e.ahN, ES.MoneyExact(e.listPrice)),
         "+" .. ES.Money(e.ahN * e.ahUnit), 1, 0.82, 0, 1, 1, 1)
       GameTooltip:AddLine(L["(lo que te queda tras la comisión de la AH; el depósito se devuelve al venderse)"], 0.6, 0.6, 0.6, true)
       if (e.ahLater or 0) > 0 then
@@ -410,7 +419,7 @@ local function Tooltip(e, noActions)
         GameTooltip:AddLine(e.priceAge and e.priceAge > 0 and string.format(L["Precio de %s (hace %d días): tu escaneo no tenía este objeto."], e.priceSource, e.priceAge)
           or string.format(L["Precio de %s: tu escaneo no tenía este objeto."], e.priceSource), 0.6, 0.6, 0.6, true)
       elseif scan and scan.time and ES.TimeAgo then
-        local old = time() - scan.time > ES.Ledger.OLD_PRICES
+        local old = time() - scan.time > ES.CommunityPrices.StaleSeconds() -- (el corte de precios viejos, 6 h)
         GameTooltip:AddLine(string.format(L["Precio del escaneo de la AH de %s."], ES.TimeAgo(scan.time)),
           old and 1 or 0.6, old and 0.6 or 0.6, old and 0.2 or 0.6, true)
       end
@@ -538,7 +547,7 @@ local function Line(e, mode)
   else
     local parts = {}
     if e.ahN > 0 then
-      parts[#parts + 1] = string.format(L["%sAH: %d a %s|r (%s)"], GOLD, e.ahN, ES.Money(e.listPrice), ES.Market.LABELS[e.verdict] or "")
+      parts[#parts + 1] = string.format(L["%sAH: %d a %s|r (%s)"], GOLD, e.ahN, ES.MoneyExact(e.listPrice), ES.Market.LABELS[e.verdict] or "")
     end
     -- (el resto, para anunciarlo cuando se vendan esas: corto, que no se corte)
     if (e.ahLater or 0) > 0 then parts[#parts + 1] = GREY .. string.format(L["+%d después"], e.ahLater) .. "|r" end
@@ -591,7 +600,7 @@ function ES:CreateInventoryPage(page)
     if #list == 0 then return end
     for _, e in ipairs(list) do total = total + (e.vendorN or 0) * (e.vendorUnit or 0) end
     -- Pregunta antes (ES:Confirm, UI.lua; se quita con su casilla o en /cj opciones, Inventario)
-    ES:Confirm({ key = "noInventorySellConfirm", title = L["Vender al vendedor"],
+    ES:Confirm({ key = "noBulkConfirm", title = L["Vender al vendedor"],
       text = string.format(L["¿Vender %d objetos al vendedor por %s?"], #list, ES.Money(total)),
       closeOn = "MERCHANT_CLOSED",
       onYes = function()

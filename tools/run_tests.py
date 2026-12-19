@@ -45,6 +45,7 @@ REQUIRED = {
     "whatsnew": "Novedades",
     "trips": "Viajes del asistente",
     "farm": "Farmeo",
+    "parity": "Rutas exportadas iguales en la web",
 }
 TEST_UI = "test_ui"
 MARK = "@@CJ "

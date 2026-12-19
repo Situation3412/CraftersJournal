@@ -21,12 +21,13 @@ local L = ES.L
 -- versión anterior (si te saltaste versiones, todo sale junto: ver ShowWhatsNew)
 -- `image`: una imagen que lo explica sola (título y la función, en inglés). Cada
 -- novedad con imagen es una página: solo la imagen, a toda ventana, y flechas para
--- pasar; y solo salen esas (las demás, no). Su `text` no se ve en la página (sí si
--- algún día se quita la imagen y sale como fila). { file, w, h }: la textura de
--- Media/WhatsNew/ (lienzo de 2048x1024) y el tamaño útil dentro de él. Se generan con
--- tools/gen_whatsnew_images.py desde los PNG de tools/whatsnew/ (que imprime w y h).
--- Ahora ninguna lleva imagen: las de la 0.66.0 (Inversiones y Pestañas) se quitaron del
--- addon (12 MB); sus PNG siguen en tools/whatsnew/
+-- pasar; las demás van en filas en una última página. Su `text` no se ve en la página
+-- (sí en la bienvenida, que sale en filas). { file, w, h }: la textura de
+-- Media/WhatsNew/ (lienzo de 2048x1024, unos 6 MB cada una) y el tamaño útil dentro de
+-- él. Las páginas se montan con tools/make_whatsnew.py (estilo marketing, desde las
+-- capturas de tools/whatsnew/shots/) y se pasan a TGA con tools/gen_whatsnew_images.py
+-- <nombres> (que imprime w y h). Las de la 0.66.0 (Inversiones y Pestañas) se quitaron
+-- del addon (12 MB); sus PNG siguen en tools/whatsnew/. La 0.79.0 lleva 5 (Bruno 19-12)
 -- `choice`: la clave de una opción de varias casillas de ES.OPTIONS (kind = "radio",
 -- Options.lua) para elegirla ahí mismo. Una novedad con elección es lo único que sale en
 -- la ventana (ver WhatsNewItems): una diapositiva pequeña con su título y, debajo, una
@@ -34,7 +35,37 @@ local L = ES.L
 -- marcada, las que no se pueden en gris con su offDesc). Su `text` no se ve
 local SHOTS = "Interface\\AddOns\\CraftersJournal\\Media\\WhatsNew\\"
 ES.WHATS_NEW_SHOTS = SHOTS -- (las pruebas montan una versión con imágenes)
+-- (app-hint-first-install) La tarjeta de la app: la primera de las novedades de la 0.79.0 y
+-- la única de la bienvenida de una instalación nueva (CheckWhatsNew)
+ES.APP_HINT = { icon = "Interface\\Icons\\INV_Misc_Spyglass_03", top = true, title = "Escanea menos con la app",
+  text = "Con la app de Crafter's Journal (gratis, para Windows), el addon usa el último escaneo de tu Casa de Subastas que haya subido cualquier jugador: si es reciente, no tienes que escanear tú. El aviso bajo Escanear te da el enlace.",
+  image = { file = SHOTS .. "App", w = 1531, h = 1024 } }
 ES.WHATS_NEW = {
+  {
+    version = "0.79.0",
+    items = {
+      -- (lo más importante de la 0.79.0: los escaneos que suben otros jugadores con la app)
+      ES.APP_HINT,
+      { icon = "Interface\\Icons\\INV_Pick_02", top = true, title = "Nueva pestaña: Farmeo",
+        text = "Pulsa «¡A farmear!» o escribe /cj farm, y el panel graba los bichos que matas, lo que sacas y tu oro por hora a los precios del addon, también en mazmorras con sus reinicios. Cada spot enseña en el mapa dónde mataste, los bichos por hora y tus farmeos uno a uno, y las cajas valen lo que suelen traer. Con la app ves también los spots de otros jugadores.",
+        image = { file = SHOTS .. "Farming", w = 1531, h = 1024 } },
+      { icon = "Interface\\Icons\\INV_Misc_Bag_11", title = "Tu farmeo, en directo",
+        text = "El panel de la sesión (también con /cj farm) te dice en directo tu oro por hora, los bichos, los objetos y el total, y en mazmorras tus reinicios.",
+        image = { file = SHOTS .. "Session", w = 1531, h = 1024 } },
+      { icon = "Interface\\Icons\\INV_Misc_Map_01", title = "Cada spot, en el mapa",
+        text = "Cada spot enseña en el mapa dónde mataste, su oro y sus bichos por hora, y cada farmeo objeto a objeto.",
+        image = { file = SHOTS .. "FarmSpot", w = 1531, h = 1024 } },
+      { icon = "Interface\\Icons\\INV_Misc_Coin_02", title = "Ganar dinero, más realista",
+        text = "El beneficio se cuenta vendiendo en 24 h al precio habitual, y en el lote solo entran las recetas que dan dinero hoy y de normal. Al comprar sus materiales no pagas más de la cuenta, y al anunciar se mira el precio del momento.",
+        image = { file = SHOTS .. "MakeMoney", w = 1531, h = 1024 } },
+      { icon = "Interface\\Icons\\INV_Misc_Bag_10", title = "Vender al precio de ahora",
+        text = "Al vender en la AH desde las bolsas o el Inventario, el primer clic busca el precio más bajo en ese momento y el segundo anuncia a ese precio, no al de un escaneo viejo. En la ventana de vender eliges la duración: Auto, 2, 8 o 24 h." },
+      { icon = "Interface\\Icons\\INV_Misc_Map_01", title = "Exportar la ruta",
+        text = "Con una ruta calculada, el botón Exportar de la cabecera te da un enlace para ver esa misma ruta en el navegador, fuera del juego." },
+      { icon = "Interface\\Icons\\Spell_Holy_BorrowedTime", title = "Escaneo y rutas, más fiables",
+        text = "Sin Auctionator, el escaneo espera a la AH aunque tarde y lo vuelve a pedir si se pierde. Las rutas de la Horda ya no te mandan a Dalaran a por recetas." },
+    },
+  },
   {
     version = "0.78.0",
     items = {
@@ -45,7 +76,7 @@ ES.WHATS_NEW = {
       { icon = "Interface\\Icons\\INV_Letter_15", title = "Ventas del correo a Inversiones",
         text = "Al cobrar en el buzón ventas de la AH de objetos en los que tienes inversión, una ventana te deja apuntarlas en Inversiones con la cantidad, el total y la comisión de la factura." },
       { icon = "Interface\\Icons\\INV_Misc_Spyglass_03", title = "Escanear solo si hace falta",
-        text = "El botón de encima de la AH dice cuánto tienen tus precios y solo escanea si son viejos. Los escaneos de otros addons dicen quién los lanzó. En /cj opciones, Casa de Subastas, eliges cuándo escanea y a partir de cuánto son viejos los precios." },
+        text = "El botón de encima de la AH dice cuánto tienen tus precios y solo escanea si son viejos. Los escaneos de otros addons dicen quién los lanzó. En /cj opciones, Casa de Subastas, eliges cuándo escanea." },
     },
   },
   {
@@ -256,26 +287,38 @@ end
 -- solo las que tienen imagen (en grande; las demás, aunque sean de versiones que te
 -- saltaste, no salen: que lo grande no quede pequeño ni enterrado). Si no, las
 -- destacadas (top = true: una pestaña nueva...) y luego el resto. En cada grupo, de la
--- versión más nueva a la más antigua, y como mucho WHATS_NEW_MAX_ITEMS en total
-function ES.WhatsNewItems(notes)
+-- versión más nueva a la más antigua, y como mucho WHATS_NEW_MAX_ITEMS en total.
+-- (whatsnew-pages, Bruno 19-12) Con imágenes, el resto ya no se pierde: va en una última
+-- página de filas, `{ rows = { novedades } }`, con el mismo orden y tope. `plain`: sin
+-- páginas aunque haya imágenes (la bienvenida, con su cabecera)
+function ES.WhatsNewItems(notes, plain)
   local items, withImage = {}, false
   for _, v in ipairs(notes or {}) do
     for _, it in ipairs(v.items) do
       if it.choice then return { it } end
-      if it.image then withImage = true end
+      if it.image and not plain then withImage = true end
     end
   end
-  local function Group(it)
-    if withImage then return it.image and 1 or nil end
-    return it.top == true and 1 or 2
-  end
-  for group = 1, 2 do
-    for _, v in ipairs(notes or {}) do
-      for _, it in ipairs(v.items) do
-        if Group(it) == group and #items < ES.WHATS_NEW_MAX_ITEMS then items[#items + 1] = it end
+  local function Pick(out, want)
+    for group = 1, 2 do
+      for _, v in ipairs(notes or {}) do
+        for _, it in ipairs(v.items) do
+          local g = it.top == true and 1 or 2
+          if g == group and want(it) and #out < ES.WHATS_NEW_MAX_ITEMS then out[#out + 1] = it end
+        end
       end
     end
+    return out
   end
+  if not withImage then return Pick(items, function() return true end) end
+  -- (las de imagen, en el orden en que están: cada versión las pone como quiere)
+  for _, v in ipairs(notes or {}) do
+    for _, it in ipairs(v.items) do
+      if it.image and #items < ES.WHATS_NEW_MAX_ITEMS then items[#items + 1] = it end
+    end
+  end
+  local rest = Pick({}, function(it) return not it.image end)
+  if #rest > 0 then items[#items + 1] = { rows = rest } end
   return items
 end
 
@@ -572,106 +615,11 @@ local function Height(fs, cap)
   return math.min(tonumber(fs:GetStringHeight()) or 12, cap or 200)
 end
 
--- Enseña la página `i` de las novedades con imagen (f.pages)
-local function ShowPage(f, i)
-  local page, it = f.page, f.pages[i]
-  f.pageIndex = i
-  local pos = ES.WhatsNewPageLayout(it.image)
-  page.image:ClearAllPoints()
-  page.image:SetPoint("TOPLEFT", pos.img.x, -pos.img.y)
-  page.image:SetSize(pos.img.w, pos.img.h)
-  page.tex:SetTexture(it.image.file)
-  page.tex:SetTexCoord(0, it.image.w / CANVAS_W, 0, it.image.h / CANVAS_H)
-  page.imageFile = it.image.file -- (para las pruebas)
-  local n = #f.pages
-  page.label:SetText(string.format("%d / %d", i, n))
-  page.label:SetShown(n > 1)
-  page.prev:SetShown(n > 1)
-  page.next:SetShown(n > 1)
-  page.prev:SetEnabled(i > 1)
-  page.next:SetEnabled(i < n)
-  f.ok:SetText(i < n and L["Siguiente"] or L["¡Entendido!"])
-end
-
--- Pasa de página (`dir`: 1 la siguiente, -1 la anterior); en la primera o la última,
--- nada (la ventana se cierra con ¡Entendido!, no al pasar)
-function ES.WhatsNewTurn(dir)
-  local f = frame
-  if not (f and f.pages) then return end
-  local i = f.pageIndex + dir
-  if i >= 1 and i <= #f.pages then ShowPage(f, i) end
-end
-
--- Rellena la ventana con `notes` (de ES:WhatsNewSince) y la enseña. `dev`: vista de
--- desarrollo (lo dice abajo y no cuenta como vista)
-function ES:ShowWhatsNew(notes, dev)
-  if not notes or #notes == 0 then return end
-  frame = frame or CreateWindow()
-  local f = frame
-  local items = ES.WhatsNewItems(notes)
-  f.devTag:SetText(dev and L["Vista de desarrollo: no cuenta como vista."] or "")
-  f.isDev = dev
-  f.never:SetChecked(false)
-  f.neverLabel:SetText(L["No volver a mostrar"])
-  f.devTag:ClearAllPoints()
-  f.ok:ClearAllPoints()
-  -- (la cabecera, también con páginas aunque no se vea: dice la versión)
-  f.title:SetText(L["Novedades"])
-  f.sub:SetText(string.format(L["Crafter's Journal %s: esto es lo nuevo desde la última vez."], notes[1].version))
-
-  -- Una novedad con elección: su diapositiva sola, en una ventana pequeña (sin cabecera,
-  -- lista ni páginas)
-  f.choiceView:Hide()
-  if items[1] and items[1].choice then
-    f.pages, f.pageIndex = nil, nil
-    f.size = SIZES.choice
-    f:SetSize(SIZES.choice.w, SIZES.choice.h)
-    f.head:Hide()
-    f.list:Hide()
-    f.page:Hide()
-    f.ok:SetPoint("BOTTOMRIGHT", -16, 16)
-    f.ok:SetText(L["¡Entendido!"])
-    f.devTag:SetPoint("TOPLEFT", 16, -12)
-    f.choiceView:Fill(items[1])
-    f.choiceView:Show()
-    f:Show()
-    return
-  end
-
-  -- Con novedades con imagen: páginas, en una ventana grande (la imagen ya dice qué es
-  -- y de qué versión: sin cabecera, lista ni texto)
-  local paged = false
-  for _, it in ipairs(items) do if it.image then paged = true end end
-  if paged then
-    f.size = SIZES.pages
-    f:SetSize(SIZES.pages.w, SIZES.pages.h)
-    f.head:Hide()
-    f.list:Hide()
-    f.ok:SetPoint("BOTTOMRIGHT", -16, 16)
-    f.devTag:SetPoint("LEFT", f.neverLabel, "RIGHT", 16, 0)
-    f.pages = items
-    ShowPage(f, 1)
-    f.page:Show()
-    f:Show()
-    return
-  end
-
-  f.pages, f.pageIndex = nil, nil
-  f.page:Hide()
-  f.head:Show()
-  f.list:Show()
-  local S = SIZES.rows
-  f.size = S -- (para las pruebas)
-  f:SetSize(S.w, S.h)
-  f.content:SetWidth(S.content)
-  f.ok:SetPoint("BOTTOM", 0, 16)
-  f.devTag:SetPoint("BOTTOMRIGHT", -18, 22)
-  local width = S.content
-  f.ok:SetText(L["¡Entendido!"])
+-- Las filas de la lista (cabecera y lista con scroll): una por novedad, con su icono,
+-- título y texto, del ancho `width`
+local function FillRows(f, items, width)
+  f.content:SetWidth(width)
   local y, n = 0, 0
-  -- Una sola lista, sin cabeceras de versión: si te saltaste versiones, lo de todas
-  -- junto, de la más nueva a la más antigua y como mucho MAX_ITEMS (antes una
-  -- sección por versión, una tras otra: salía muy larga), las destacadas primero
   for _, it in ipairs(items) do
     n = n + 1
     local l = Line(f, n)
@@ -699,6 +647,123 @@ function ES:ShowWhatsNew(notes, dev)
   f.content:SetHeight(math.max(1, y - GAP))
   f.scroll:SetVerticalScroll(0)
   if f.indicator and f.indicator.Update then f.indicator:Update() end
+end
+
+-- Enseña la página `i` de las novedades con imagen (f.pages). La última puede ser de filas
+-- ({ rows = ... }: lo demás de la versión, con la cabecera y la lista)
+local function ShowPage(f, i)
+  local page, it = f.page, f.pages[i]
+  f.pageIndex = i
+  local rows = it.rows ~= nil
+  page.image:SetShown(not rows)
+  page.border:SetShown(not rows)
+  f.head:SetShown(rows)
+  f.list:SetShown(rows)
+  if rows then
+    page.tex:SetTexture(nil)
+    page.imageFile = nil
+    FillRows(f, it.rows, SIZES.pages.content)
+  else
+    local pos = ES.WhatsNewPageLayout(it.image)
+    page.image:ClearAllPoints()
+    page.image:SetPoint("TOPLEFT", pos.img.x, -pos.img.y)
+    page.image:SetSize(pos.img.w, pos.img.h)
+    page.tex:SetTexture(it.image.file)
+    page.tex:SetTexCoord(0, it.image.w / CANVAS_W, 0, it.image.h / CANVAS_H)
+    page.imageFile = it.image.file -- (para las pruebas)
+  end
+  local n = #f.pages
+  page.label:SetText(string.format("%d / %d", i, n))
+  page.label:SetShown(n > 1)
+  page.prev:SetShown(n > 1)
+  page.next:SetShown(n > 1)
+  page.prev:SetEnabled(i > 1)
+  page.next:SetEnabled(i < n)
+  f.ok:SetText(i < n and L["Siguiente"] or L["¡Entendido!"])
+end
+
+-- Pasa de página (`dir`: 1 la siguiente, -1 la anterior); en la primera o la última,
+-- nada (la ventana se cierra con ¡Entendido!, no al pasar)
+function ES.WhatsNewTurn(dir)
+  local f = frame
+  if not (f and f.pages) then return end
+  local i = f.pageIndex + dir
+  if i >= 1 and i <= #f.pages then ShowPage(f, i) end
+end
+
+-- Rellena la ventana con `notes` (de ES:WhatsNewSince) y la enseña. `dev`: vista de
+-- desarrollo (lo dice abajo y no cuenta como vista). `welcome`: la bienvenida de una
+-- instalación nueva (app-hint-first-install), con su propia cabecera
+function ES:ShowWhatsNew(notes, dev, welcome)
+  if not notes or #notes == 0 then return end
+  frame = frame or CreateWindow()
+  local f = frame
+  local items = ES.WhatsNewItems(notes, welcome)
+  f.devTag:SetText(dev and L["Vista de desarrollo: no cuenta como vista."] or "")
+  f.isDev = dev
+  f.isWelcome = welcome and true or nil
+  f.never:SetChecked(false)
+  f.neverLabel:SetText(L["No volver a mostrar"])
+  f.devTag:ClearAllPoints()
+  f.ok:ClearAllPoints()
+  -- (la cabecera, también con páginas aunque no se vea: dice la versión)
+  if welcome then
+    f.title:SetText(L["Te damos la bienvenida"])
+    f.sub:SetText(L["Crafter's Journal: un consejo para empezar."])
+  else
+    f.title:SetText(L["Novedades"])
+    f.sub:SetText(string.format(L["Crafter's Journal %s: esto es lo nuevo desde la última vez."], notes[1].version))
+  end
+
+  -- Una novedad con elección: su diapositiva sola, en una ventana pequeña (sin cabecera,
+  -- lista ni páginas)
+  f.choiceView:Hide()
+  if items[1] and items[1].choice then
+    f.pages, f.pageIndex = nil, nil
+    f.size = SIZES.choice
+    f:SetSize(SIZES.choice.w, SIZES.choice.h)
+    f.head:Hide()
+    f.list:Hide()
+    f.page:Hide()
+    f.ok:SetPoint("BOTTOMRIGHT", -16, 16)
+    f.ok:SetText(L["¡Entendido!"])
+    f.devTag:SetPoint("TOPLEFT", 16, -12)
+    f.choiceView:Fill(items[1])
+    f.choiceView:Show()
+    f:Show()
+    return
+  end
+
+  -- Con novedades con imagen: páginas, en una ventana grande (la imagen ya dice qué es
+  -- y de qué versión: sin cabecera, lista ni texto)
+  local paged = false
+  for _, it in ipairs(items) do if it.image and not welcome then paged = true end end
+  if paged then
+    f.size = SIZES.pages
+    f:SetSize(SIZES.pages.w, SIZES.pages.h)
+    f.ok:SetPoint("BOTTOMRIGHT", -16, 16)
+    f.devTag:SetPoint("LEFT", f.neverLabel, "RIGHT", 16, 0)
+    f.pages = items
+    ShowPage(f, 1)
+    f.page:Show()
+    f:Show()
+    return
+  end
+
+  f.pages, f.pageIndex = nil, nil
+  f.page:Hide()
+  f.head:Show()
+  f.list:Show()
+  local S = SIZES.rows
+  f.size = S -- (para las pruebas)
+  f:SetSize(S.w, S.h)
+  f.ok:SetPoint("BOTTOM", 0, 16)
+  f.devTag:SetPoint("BOTTOMRIGHT", -18, 22)
+  f.ok:SetText(L["¡Entendido!"])
+  -- Una sola lista, sin cabeceras de versión: si te saltaste versiones, lo de todas
+  -- junto, de la más nueva a la más antigua y como mucho MAX_ITEMS (antes una
+  -- sección por versión, una tras otra: salía muy larga), las destacadas primero
+  FillRows(f, items, S.content)
   f:Show()
 end
 
@@ -714,7 +779,16 @@ function ES:CheckWhatsNew()
   local fresh = not seen and not (db.scans and next(db.scans)) and not db.lastPage
   db.whatsNewSeen = current
   -- (apagada en las opciones o con su casilla "No volver a mostrar")
-  if fresh or db.noWhatsNew then return end
+  if db.noWhatsNew then return end
+  -- (app-hint-first-install) A quien empieza, una vez, solo la tarjeta de la app: lo
+  -- primero que tiene que saber es que con la app escanea menos. No sale si ya tiene la
+  -- app, si ocultó su aviso ni en la copia sin la web (ES:AppPromoOn)
+  if fresh then
+    if self.AppPromoOn and self:AppPromoOn() then
+      self:ShowWhatsNew({ { version = current, items = { ES.APP_HINT } } }, nil, true)
+    end
+    return
+  end
   self:ShowWhatsNew(self:WhatsNewSince(seen, current))
 end
 

@@ -35,16 +35,21 @@ local Money = function(c) return ES.Money(c) end
 function ES.UI.Segmented(parent, choices, onSelect, segW, h)
   segW, h = segW or 96, h or 22
   local f = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-  f.width = segW * #choices + 2 -- (lo que mide de ancho)
+  -- (un segmento puede pedir más ancho con c.width: «Sin tope» no cabía en 44)
+  local total = 0
+  for _, c in ipairs(choices) do total = total + (c.width or segW) end
+  f.width = total + 2 -- (lo que mide de ancho)
   f:SetSize(f.width, h + 2)
   f:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
   f:SetBackdropColor(0.08, 0.06, 0.04, 0.9)
   f:SetBackdropBorderColor(0.52, 0.38, 0.17, 1)
   f.buttons = {}
+  local x = 1
   for i, c in ipairs(choices) do
     local b = CreateFrame("Button", nil, f)
-    b:SetSize(segW, h)
-    b:SetPoint("LEFT", 1 + (i - 1) * segW, 0)
+    b:SetSize(c.width or segW, h)
+    b:SetPoint("LEFT", x, 0)
+    x = x + (c.width or segW)
     b.bg = b:CreateTexture(nil, "BACKGROUND")
     b.bg:SetAllPoints()
     if i > 1 then
@@ -79,9 +84,13 @@ function ES.UI.Segmented(parent, choices, onSelect, segW, h)
 end
 
 -- Cómo se escribe el precio al apuntar una compra o venta: "total" (por defecto) o
--- "unit" (opción de Inversiones, Options.lua)
+-- "unit": lo último que elegiste en la ventana de compra o venta (ES.db.investPriceMode;
+-- el de por defecto no se guarda)
 function ES:InvestPriceMode()
   return self.db and self.db.investPriceMode == "unit" and "unit" or "total"
+end
+function ES:SetInvestPriceMode(mode)
+  if self.db then self.db.investPriceMode = mode == "unit" and "unit" or nil end
 end
 
 local function ItemLabel(itemID) return (ES.UI.ItemLabel(itemID, L["Objeto "] .. itemID)) end
@@ -398,10 +407,11 @@ local function EntryFrame()
   f.price:SetScript("OnTabPressed", function() f.qty:SetFocus() end)
   f.qty:SetScript("OnTabPressed", function() f.price:SetFocus() end)
 
-  -- El precio escrito es el total o por unidad: un selector (empieza en el de las
-  -- opciones, ES:InvestPriceMode, y se cambia para esta compra)
+  -- El precio escrito es el total o por unidad: un selector que empieza en lo último que
+  -- elegiste (ES:InvestPriceMode). Antes era una opción de /cj opciones
+  -- (simplify-addon-options, Bruno 18-12: ahora se recuerda al cambiarlo aquí)
   f.modeSelect = ES.UI.Segmented(f, { { value = "total", text = "Total" }, { value = "unit", text = "Por unidad" } },
-    function(mode) f:SetMode(mode) end, 64, 22)
+    function(mode) f:SetMode(mode) ES:SetInvestPriceMode(mode) end, 64, 22)
   f.modeSelect:SetPoint("LEFT", f.price, "RIGHT", 10, 0)
   function f:SetMode(mode)
     self.mode = mode

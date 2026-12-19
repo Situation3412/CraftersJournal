@@ -210,7 +210,7 @@ test("empezar la ruta respeta el modo elegido antes", function()
   -- Y la fila de Materiales con la ruta empezada dice lo mismo
   ES:SelectProfessionView(page, "shop")
   RunTimers()
-  expect(tostring(page.lines[1].title):find("Ruta entera", 1, true), "con la ruta empezada la fila no dice ruta entera: «%s»", tostring(page.lines[1].title))
+  expect(tostring(page.lines[1].title):find(ES.L["Compras: la ruta entera"], 1, true), "con la ruta empezada la fila no dice ruta entera: «%s»", tostring(page.lines[1].title))
 end, { state = "scan" })
 
 test("el aviso de ruta entera: «Por tramos» cambia el modo y la casilla lo apaga", function()
@@ -1160,8 +1160,8 @@ test("por viajes: Materiales y la Lista de compra dicen que es un viaje, hasta d
   RunTimers()
   local row = page.lines[1]
   expect(tostring(row.title):find("Viaje 225-275", 1, true), "la fila del modo no dice el viaje: «%s»", tostring(row.title))
-  expect(tostring(row.sub):find("Shurome", 1, true) and tostring(row.sub):find("275", 1, true),
-    "la fila del modo no dice hasta dónde ni por qué: «%s»", tostring(row.sub))
+  expect(tostring(row.sub):find("Shurome", 1, true),
+    "la fila del modo no dice por qué: «%s»", tostring(row.sub))
   local list = expect(ES.Shopping.PhaseList("Alchemy"), "sin Lista de compra de la ruta")
   expect(tostring(list.title):find("viaje 225-275", 1, true), "la Lista de compra no dice el viaje: «%s»", tostring(list.title))
 end, { boot = false })
@@ -1188,16 +1188,18 @@ test("por viajes: con instructores de capital, el tramo es el de siempre", funct
 end, { boot = false })
 
 test("por viajes: una receta que hay que ir a buscar a otra ciudad corta el viaje", function()
-  -- Alquimia 230-300 de la Alianza: a 265, Recipe: Elixir of Superior Defense, de Soolie
+  -- Alquimia 260-300 de la Alianza: a 265, Recipe: Elixir of Superior Defense, de Soolie
   -- Berryfizz (Ironforge); el viaje a Shurome compra hasta ahí. Con ella, sigue
-  local plan = TripRoute("Alchemy", 230, 300, "Alliance")
-  local stop = ES.Planner.RecipeStop(plan, 231, 300)
+  -- (desde 260: desde 230 la ruta hace ahora Stonescale Oil 250-260, que corta antes el
+  -- viaje; openspec route-intermediate-points)
+  local plan = TripRoute("Alchemy", 260, 300, "Alliance")
+  local stop = ES.Planner.RecipeStop(plan, 261, 300)
   expect(stop and stop.from == 265, "la ruta ya no espera a la receta de 265: la prueba no prueba nada")
-  local ph = ES.Planner.Phase(plan, 231)
+  local ph = ES.Planner.Phase(plan, 261)
   expect(ph.trip, "el tramo no es un viaje")
   expect_eq(ph.to, 265, "el viaje acaba")
   KNOWN_SPELLS[stop.id] = true
-  ph = ES.Planner.Phase(plan, 231)
+  ph = ES.Planner.Phase(plan, 261)
   expect(ph.to > 265, "con la receta, el viaje sigue acabando en %d", ph.to)
 end, { boot = false })
 
@@ -1329,10 +1331,12 @@ test("ruta empezada: lo barato de entonces ya no está y la lista dice el precio
   local stale = expect(meat.stale, "con todo a 3s21c, la lista no avisa (sigue a %s/u)", tostring(meat.it.unit))
   expect(stale >= 321 and stale < 330, "precio de ahora: %s", tostring(stale))
   expect_eq(math.floor(meat.it.unit + 0.5), 21, "el precio de la ruta no cambia solo")
-  -- La fila de la pestaña lo dice
+  -- La fila de la pestaña lo dice: el precio de la fila ya es el de ahora
+  -- (fix-shopping-current-prices), en naranja
+  expect_eq(math.floor(meat.unit + 0.5), math.floor(stale + 0.5), "la lista no cuenta el precio de ahora")
   OpenPage("shopping")
   -- (la «~» se pinta con un icono al enseñarla)
-  local prefix = ES.L["ahora ~%s/u"]:match("^(.-)~")
+  local prefix = ES.L["AH ~%s/u"]:match("^(.-)~")
   local price = ES.Money(math.floor(stale + 0.5)) .. "/u"
   local found
   for l in AllText():gmatch("[^\n]+") do
@@ -1380,3 +1384,283 @@ test("precio viejo: un poco más caro o sin escaneo nuevo no avisa; en una lista
   SetMeat(MEAT_NOW, NOW + 60)
   expect(ItemsOf(ES.Shopping.Status(), "calc")[STRIDER_MEAT].stale, "lista guardada con lo barato vendido")
 end, { state = "scan" })
+
+-- openspec fix-shopping-current-prices. Bruno: lista de la Calculadora (Gloves of Spell
+-- Mastery) con «4× Mooncloth · AH ~38g 87s/u» y la Mooncloth a 41g 50s en la AH, con su
+-- escaneo de hacía 3 min. La lista guardaba el precio de cuando se hizo y solo avisaba
+-- con un 50 % más caro; ahora lo que falta se cuenta al precio del último escaneo
+test("lista guardada: con un escaneo más nuevo, lo que falta va al precio de ese escaneo", function()
+  SetMeat({ 21, 200 }, NOW - 60)
+  ES.Shopping.Add("calc", "carne", { { itemID = STRIDER_MEAT, quantity = 40, unit = 21, source = "ah" } })
+  local before = ItemsOf(ES.Shopping.Status(), "calc")[STRIDER_MEAT]
+  expect_eq(math.floor(before.unit + 0.5), 21, "sin escaneo nuevo, el precio de la lista")
+  expect(not before.repriced, "sin escaneo nuevo dice que es el del escaneo")
+  -- Un poco más caro (no es «lo barato ya no está»): 24c-25c
+  SetMeat({ 24, 10, 25, 500 }, NOW + 60)
+  OpenPage("shopping")
+  ES:RefreshAllViews() -- (lo que hace un escaneo al acabar)
+  local st = ES.Shopping.Status()
+  local meat = ItemsOf(st, "calc")[STRIDER_MEAT]
+  expect(not meat.stale, "un 15 %% más caro avisa de precio viejo")
+  expect(meat.repriced, "con un escaneo más nuevo no se usa su precio")
+  local want = (10 * 24 + 30 * 25) / 40
+  expect(math.abs(meat.unit - want) < 0.01, "precio de ahora %.2f, quería %.2f", meat.unit, want)
+  expect(math.abs(st.bySource.ah.cost - 40 * want) < 0.5, "lo que falta suma %s, no %s", tostring(st.bySource.ah.cost), tostring(40 * want))
+  -- La fila de la pestaña (repintada) lo dice, y el tooltip el precio de la lista
+  local row
+  for _, l in ipairs(ES.shoppingPage.lines or {}) do if l.item == STRIDER_MEAT then row = l end end
+  row = expect(row, "la pestaña no tiene la fila de Strider Meat")
+  expect_eq(math.floor(row.unit + 0.5), 25, "la fila no va al precio de ahora")
+  expect(tostring(row.sub):find(ES.Money(25) .. "/u", 1, true), "la fila no dice %s/u: %s", ES.Money(25), tostring(row.sub))
+  ResetTooltip()
+  row.tooltip({})
+  local tip = table.concat(TOOLTIP, "\n")
+  expect(tip:find(string.format(ES.L["Precio de tu último escaneo. Cuando se hizo la lista: %s/u."], ES.Money(21)), 1, true),
+    "el tooltip no dice el precio de la lista: %s", tip)
+end, { state = "scan" })
+
+-- openspec fix-partial-buy-skip. Bruno (Sastrería 254-295): el asistente pedía «Compra 4×
+-- Runecloth» y con comprar 1 pasaba al paso siguiente: en cuanto podía fabricar una vez,
+-- la ruta daba por buena la compra (Planner.PhaseHold) y la fila desaparecía
+local RUNE_THREAD = 14341
+local function RuneThreadRoute()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  local plan = LearnRouteRecipes("Tailoring")
+  SKILLS[ES.Data.Tailoring.skillLine] = { 256, 300 }
+  FireEvent("SKILL_LINES_CHANGED")
+  RunTimers()
+  for id, n in pairs(ES.Planner.PhaseNeed(plan, 256)) do BAGS[id] = math.ceil(n.target) end
+  BAGS[RUNE_THREAD] = 0
+end
+local function RuneThreadRow()
+  local row, cur
+  for _, l in ipairs(ES:RouteLines("Tailoring", { buy = true }) or {}) do
+    if l.buyRow and l.buyItems and l.buyItems[1].itemID == RUNE_THREAD then row = l end
+    if l.current then cur = cur or l end
+  end
+  return row, cur
+end
+
+test("ruta empezada: comprar 1 de los que pide la fila no la da por hecha", function()
+  RuneThreadRoute()
+  local row, cur = RuneThreadRow()
+  expect(row, "sin Rune Thread no hay fila que lo compre")
+  local want = row.buyItems[1].quantity
+  expect(cur == row, "sin Rune Thread el paso actual no es comprarlo: %s", cur and Plain(cur.title) or "nada")
+  BAGS[RUNE_THREAD] = 1
+  row, cur = RuneThreadRow()
+  expect(row, "con 1 de %d comprado, la fila de Rune Thread desaparece", want)
+  expect_eq(row.buyItems[1].quantity, want - 1, "Rune Thread que faltan")
+  expect(cur == row, "con 1 de %d comprado, el paso actual ya no es comprar: %s", want, cur and Plain(cur.title) or "nada")
+  -- Todo comprado: a fabricar
+  BAGS[RUNE_THREAD] = want
+  row, cur = RuneThreadRow()
+  expect(not row, "con todo comprado sigue la fila de Rune Thread")
+  expect(cur and cur.stepRecipe, "con todo comprado el paso actual no es fabricar: %s", cur and Plain(cur.title) or "nada")
+end, { boot = false })
+
+test("ruta empezada: la compra a medias se olvida al subir de nivel", function()
+  RuneThreadRoute()
+  RuneThreadRow()
+  BAGS[RUNE_THREAD] = 1
+  RuneThreadRow()
+  SKILLS[ES.Data.Tailoring.skillLine] = { 257, 300 }
+  FireEvent("SKILL_LINES_CHANGED")
+  RunTimers()
+  local row, cur = RuneThreadRow()
+  expect(cur and cur.stepRecipe, "tras subir un punto con lo que llevas, el paso actual no es fabricar: %s", cur and Plain(cur.title) or "nada")
+end, { boot = false })
+
+-- openspec buy-cushion: cuánto se compra en amarillo y verde (Segura o Media, en Opciones).
+-- Optimista se quitó (openspec remove-lucky-cushion: doblaba los viajes a la AH sin
+-- ahorrar oro); guardada, cuenta como Segura
+local BOLT_RUNECLOTH = 14048
+test("compra en amarillo: media pide menos que segura; optimista guardada cuenta como segura", function()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  local plan = LearnRouteRecipes("Tailoring")
+  local got = {}
+  for _, c in ipairs({ "safe", "mean", "lucky" }) do
+    ES.db.buyCushion = c
+    local need = ES.Planner.PhaseNeed(plan, 254)
+    got[c] = need[BOLT_RUNECLOTH] and need[BOLT_RUNECLOTH].target or 0
+  end
+  ES.db.buyCushion = "lucky"
+  expect_eq(ES.Planner.BuyCushion(), "safe", "Optimista guardada")
+  ES.db.buyCushion = nil
+  note("Bolt of Runecloth del tramo: segura %d · media %d · (optimista guardada) %d", got.safe, got.mean, got.lucky)
+  expect(got.mean < got.safe, "media (%d) no pide menos que segura (%d)", got.mean, got.safe)
+  expect_eq(got.lucky, got.safe, "Optimista guardada compra como Segura")
+  local opt
+  for _, o in ipairs(ES.OPTIONS or {}) do if o.key == "buyCushion" then opt = o end end
+  if opt then expect_eq(#opt.choices, 2, "opciones de cuánto compras (Segura y Media)") end
+end, { boot = false })
+
+test("pestaña Ruta: arriba, el modo de compra con su tramo (sin la fila del nivel); el clic cambia", function()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  LearnRouteRecipes("Tailoring")
+  local lines = ES:RouteLines("Tailoring")
+  expect(lines[1].buyModeRow, "la primera fila de la Ruta no es la del modo de compra: %s", Plain(lines[1].title))
+  for _, l in ipairs(lines) do
+    expect(not l.buyCushionRow and not l.segmented, "la Ruta sigue con la fila del nivel de compra: %s", Plain(l.title))
+  end
+  expect(Plain(lines[1].title):find(Plain(ES.L["Compras: por tramos"]), 1, true), "el modo por defecto no es por tramos: %s", Plain(lines[1].title))
+  -- (con el tramo, de qué nivel a qué nivel, como en Materiales)
+  local ph = select(2, ES.Planner.PhaseNeed(ES:LockedPlan("Tailoring"), 254))
+  local range = string.format("%d-%d", ph.from, ph.batchTo or ph.to)
+  expect(Plain(lines[1].title):find(range, 1, true), "la fila del modo no dice el tramo %s: %s", range, Plain(lines[1].title))
+  note("%s", Plain(lines[1].title))
+  lines[1].onClick()
+  expect(not ES.Shopping.ByPhase("Tailoring"), "el clic en el modo no pasa a la ruta entera")
+  lines = ES:RouteLines("Tailoring")
+  expect(Plain(lines[1].title):find(Plain(ES.L["Compras: la ruta entera"]), 1, true), "la fila no dice ruta entera: %s", Plain(lines[1].title))
+  -- (el asistente no la lleva)
+  for _, l in ipairs(ES:RouteLines("Tailoring", { buy = true })) do
+    expect(not l.buyModeRow, "el asistente lleva la fila de cómo compras")
+  end
+end, { boot = false })
+-- openspec route-leftovers: con la ruta completada, lo que ha sobrado de toda la ruta y
+-- dónde se vende (AH o vendedor, como la pestaña Inventario), arriba de Profit; en la
+-- Ruta, una fila que lleva allí en vez de la nota del último paso (no se repite)
+test("ruta completada: lo que sobra, en Profit con dónde venderlo; en la Ruta, una fila que lleva allí", function()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  local plan = LearnRouteRecipes("Tailoring")
+  local lock = ES:RouteLock("Tailoring")
+  local page = ProfessionPage("Tailoring")
+  -- Llegas al final con material de la ruta en las bolsas
+  local mat = plan.shopping[1].itemID
+  SKILLS[ES.Data.Tailoring.skillLine] = { lock.to, 300 }
+  FireEvent("SKILL_LINES_CHANGED")
+  RunTimers()
+  ES:CalculatePlan(page)
+  RunTimers()
+  expect(ES:RouteLock("Tailoring") and ES:RouteLock("Tailoring").completed, "la ruta no sale como completada")
+  BAGS[mat] = 7
+  local lines = ES:RouteLines("Tailoring")
+  local pointer
+  for _, l in ipairs(lines) do
+    if l.leftoverPointer then pointer = l end
+    expect(not l.leftoverNote, "con la ruta completada sigue la nota del último paso: %s", Plain(l.sub))
+  end
+  expect(pointer, "la Ruta completada no dice que ha sobrado material")
+  note("%s · %s", Plain(pointer.title), Plain(pointer.sub))
+  pointer.onClick()
+  expect_eq(page.view, "profit", "la fila no lleva a Profit")
+  local row, total
+  for _, l in ipairs(page.lines) do
+    if l.leftoverRow and l.item == mat then row = l end
+    if l.leftoverTotal then total = l end
+  end
+  expect(page.lines[1] and page.lines[1].section == ES.L["Te ha sobrado de la ruta"], "Profit no empieza por lo que ha sobrado")
+  expect(row, "Profit no lista el material que ha sobrado")
+  local sub = Plain(row.sub)
+  note("%s ×7: %s", ES:DataItemName(mat) or mat, sub)
+  expect(sub:find("AH", 1, true) or sub:find(Plain(ES.L["vendedor: %d a %s"]):match("^[^:]+"), 1, true) or sub:find(ES.L["no se vende"], 1, true),
+    "no dice dónde venderlo: %s", sub)
+  expect(total, "falta la fila del total de lo que ha sobrado")
+  -- Sin nada en las bolsas, ni fila ni sección
+  BAGS[mat] = 0
+  for _, l in ipairs(ES:RouteLines("Tailoring")) do expect(not l.leftoverPointer, "sin nada en las bolsas sigue la fila de lo que sobra") end
+  ES:SelectProfessionView(page, "profit")
+  for _, l in ipairs(page.lines) do expect(not l.leftoverRow, "sin nada en las bolsas sigue la sección de lo que sobra") end
+end, { boot = false })
+
+-- openspec row-text-cuts: la fila de comprar de Materiales, sin repetir lo que dice el
+-- clic ni lo que ya dice la sección (Bruno, captura: «Click: open the AH purchase of 1675 ·
+-- You have 50/1725 · 1675 missing · AH · 4s 97c/u…», cortado)
+test("Materiales con la AH abierta: la fila de comprar no repite lo que falta ni dice AH", function()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  LearnRouteRecipes("Tailoring")
+  local page = ProfessionPage("Tailoring")
+  local open = ES.IsAuctionHouseOpen
+  ES.IsAuctionHouseOpen = function() return true end
+  ES:SelectProfessionView(page, "shop")
+  local row
+  for _, l in ipairs(page.lines) do
+    if l.onClick and l.item and Plain(l.sub):find(Plain(ES.L["Clic: "]), 1, true) then row = row or l end
+  end
+  ES.IsAuctionHouseOpen = open
+  local sub = expect(row, "no hay fila de comprar en la AH") and Plain(row.sub)
+  note("%s", sub)
+  local missing = tonumber(sub:match("(%d+)"))
+  expect(sub:find(string.format(ES.L["comprar %d"], missing), 1, true), "el clic no dice «comprar %d»: %s", missing, sub)
+  local faltan = Plain(ES.L["Tienes %d/%d · faltan %s%d|r"]):match("· (%S+)")
+  local margen = (Plain(ES.L["%d para los pasos + %d de margen"]):gsub("%%d ", "")):sub(1, 10)
+  expect(not sub:find(faltan, 1, true), "repite lo que falta: %s", sub)
+  expect(not sub:find("AH ", 1, true) and not sub:find(margen, 1, true),
+    "dice AH o el margen (están en la sección y el tooltip): %s", sub)
+  local letters = #(sub:gsub("|T.-|t", "--"):gsub("[\128-\191]", ""))
+  expect(letters <= 70, "la fila sigue larga (%d letras): %s", letters, sub)
+end, { boot = false })
+-- openspec leftover-note: en el paso hecho, qué ha sobrado de sus materiales y adónde va
+test("paso hecho: dice lo que sobra, lo que usa la ruta y dónde vender el resto", function()
+  Boot("scan")
+  StartRoute("Tailoring", 254, 295)
+  local plan = LearnRouteRecipes("Tailoring")
+  local st = plan.steps[1]
+  local r = ES.Data.Tailoring.recipes[st.id]
+  -- Ya pasado el primer paso, con material suyo en las bolsas: uno que pide el siguiente y
+  -- otro que ya no pide nadie (se vende)
+  local later = {}
+  for i = 2, #plan.steps do
+    for _, rq in ipairs(ES.Data.Tailoring.recipes[plan.steps[i].id].r or {}) do later[rq[1]] = true end
+  end
+  local used, spare
+  for _, rq in ipairs(r.r) do
+    if later[rq[1]] then used = used or rq[1] else spare = spare or rq[1] end
+  end
+  expect(used and spare, "la ruta de prueba no tiene un material que siga y otro que no")
+  SKILLS[ES.Data.Tailoring.skillLine] = { st.to, 300 }
+  FireEvent("SKILL_LINES_CHANGED")
+  RunTimers()
+  BAGS[used], BAGS[spare] = 3, 4
+  local done
+  for _, l in ipairs(ES:RouteLines("Tailoring")) do
+    if l.done and l.stepRecipe == st.id then done = l end
+  end
+  expect(done and done.leftoverNote, "el paso hecho no dice lo que sobra")
+  local sub = Plain(done.sub)
+  note("%s", sub)
+  expect(sub:find(ES:DataItemName(used), 1, true), "no nombra %s (lo usa la ruta): %s", ES:DataItemName(used), sub)
+  expect(sub:find(ES:DataItemName(spare), 1, true), "no nombra %s (sobra): %s", ES:DataItemName(spare), sub)
+  local sell = sub:find(Plain(ES.L["véndelos en la AH"]), 1, true) or sub:find(Plain(ES.L["véndelos al vendedor"]), 1, true)
+    or sub:find(Plain(ES.L["gástalos («Gasta lo que sobra»)"]), 1, true)
+  expect(sell, "no dice dónde venderlo: %s", sub)
+  expect(sub:find(Plain(ES.L["los usa el paso de %s"]):gsub("%%s", ""), 1, true), "no dice que la ruta lo usa: %s", sub)
+  -- Sin nada en las bolsas, el paso hecho no dice nada más
+  BAGS[used], BAGS[spare] = 0, 0
+  for _, l in ipairs(ES:RouteLines("Tailoring")) do
+    if l.done and l.stepRecipe == st.id then expect(not l.leftoverNote, "sin material en las bolsas sigue la nota") end
+  end
+end, { boot = false })
+
+-- Bruno (captura): «Buying: trip by trip · Trip 1-80 (…) · in batches (…» cortado con sitio
+-- de sobra. Las filas sin valor a la derecha (el modo de compra) reservaban la columna del
+-- valor, 170 px vacíos: ahora llegan hasta el borde
+test("filas sin valor: el texto llega hasta el borde, sin la columna vacía del valor", function()
+  StartRoute("Tailoring", 254, 295)
+  local page = ProfessionPage("Tailoring")
+  ES:SelectProfessionView(page, "route")
+  RunTimers()
+  local seen = {}
+  for i, row in ipairs(page.rows or {}) do
+    local orig = row.title.SetPoint
+    row.title.SetPoint = function(fs, p, rel, rp, x, y)
+      if p == "RIGHT" and rel == row then seen[i] = x end
+      return orig(fs, p, rel, rp, x, y)
+    end
+  end
+  ES:RenderPlan(page)
+  RunTimers()
+  local mode
+  for i, l in ipairs(page.lines) do if l.buyModeRow then mode = i end end
+  expect(mode, "la Ruta no lleva la fila del modo de compra")
+  expect(seen[mode] and seen[mode] > -40, "la fila del modo (sin valor) acaba a %s px del borde", tostring(seen[mode]))
+  local total
+  for i, l in ipairs(page.lines) do if l.value and l.value ~= "" and page.rows[i] then total = i end end
+  expect(total and seen[total] and seen[total] <= -170, "una fila con valor ya no deja su columna: %s", tostring(total and seen[total]))
+end)

@@ -147,17 +147,12 @@ end
 
 -- Precios viejos (voluntary-ah-scan): más viejos que el corte, el botón de la AH brilla y,
 -- en «Si hace falta», escanea al pulsarlo; más nuevos, escanear es cosa tuya. El mismo
--- corte que el verde de AgeColor. (choose-scan-stale-minutes) El corte lo eliges en las
--- opciones, en minutos (ES.db.scanStaleMinutes; nada = STALE_MINUTES). No toca MIN_LEAD:
--- ese decide de dónde salen los precios, no si hay que escanear
-CP.STALE_MINUTES = 60
-CP.STALE_STEPS = { 15, 30, 45, 60, 90, 120, 180, 240, 360 }
+-- corte que el verde de AgeColor. Fijo: 6 h (simplify-addon-options, Bruno 18-12: su
+-- deslizador «Precios viejos a partir de» se quitó). No toca MIN_LEAD: ese decide de
+-- dónde salen los precios, no si hay que escanear
+CP.STALE_MINUTES = 360 -- (Bruno 16-12: al anunciar se comprueba la AH en vivo; el escaneo solo elige recetas y rutas: 6 h)
 
-function CP.StaleMinutes()
-  local m = ES.db and tonumber(ES.db.scanStaleMinutes)
-  if not m or m <= 0 then m = CP.STALE_MINUTES end
-  return math.floor(m)
-end
+function CP.StaleMinutes() return CP.STALE_MINUTES end
 
 function CP.StaleSeconds() return CP.StaleMinutes() * 60 end
 
@@ -183,8 +178,9 @@ function ES:ScanFreshness(key)
 end
 
 ---------------------------------------------------------------------------
--- De dónde salen los precios y cuánto tienen, para la cabecera y las rutas. Texto
--- neutro: nada de membresía, pagos, enlaces ni invitar a instalar nada
+-- De dónde salen los precios y cuánto tienen, para la cabecera y las rutas. Los de la
+-- comunidad se presentan como «de la app» (prices-from-app-label: que se note lo que
+-- aporta tenerla), pero sin membresía, pagos ni enlaces
 ---------------------------------------------------------------------------
 -- Color por edad: verde si no está viejo (el corte de las opciones), amarillo < 24 h, gris más
 function CP.AgeColor(age)
@@ -193,12 +189,12 @@ function CP.AgeColor(age)
   return "|cff9d9d9d"
 end
 
--- «Precios: comunidad · hace 25 min» o «Precios: tu escaneo · hace 3 h», con color
+-- «Precios: de la app · hace 25 min» o «Precios: tu escaneo · hace 3 h», con color
 -- (sin escaneo: nil)
 function CP.SourceText(scan)
   if type(scan) ~= "table" or not tonumber(scan.time) then return nil end
   local L = ES.L
-  local label = scan.community and L["Precios: comunidad"] or L["Precios: tu escaneo"]
+  local label = scan.community and L["Precios: de la app"] or L["Precios: tu escaneo"]
   return CP.AgeColor(time() - scan.time) .. label .. ES.SEP .. ES.TimeAgo(scan.time) .. "|r"
 end
 
@@ -208,8 +204,8 @@ function CP.AddSourceTooltip(scan)
   local L = ES.L
   local n = tonumber(scan.unique) or 0
   if scan.community then
-    GameTooltip:AddLine(L["Precios de la comunidad"], 1, 0.82, 0)
-    GameTooltip:AddLine(string.format(L["Último escaneo completo de la Casa de Subastas que compartió un jugador. %d objetos."], n),
+    GameTooltip:AddLine(L["Precios de la app de Crafter's Journal"], 1, 0.82, 0)
+    GameTooltip:AddLine(string.format(L["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."], n),
       0.8, 0.8, 0.8, true)
     -- (con escalera de precios, community-price-ladder, solo faltan los vendedores: no se dice nada)
     if (tonumber(scan.ladders) or 0) == 0 then

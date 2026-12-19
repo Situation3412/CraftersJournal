@@ -156,6 +156,19 @@ function host.Plan(profKey, from, to, opts)
   if o.includeScrolls == nil then o.includeScrolls = false end
   if o.reuseCrafted == nil then o.reuseCrafted = true end
   if o.sourcedScrolls == nil then o.sourcedScrolls = ES.Waypoints.SOURCED_PROFESSIONS[profKey] or nil end
+  -- Las recetas que sabes de otras profesiones y de la fundición (Smelt Mithril para
+  -- Herrería), como ES:ForeignProducers del addon: con las recetas sabidas del contexto
+  -- (en la web, las del código exportado). Sin profesiones en el contexto, saber la receta
+  -- basta (export-route-parity: la web compraba las barras que el addon funde)
+  if o.foreignProducers == nil and ES.Planner.ForeignProducers then
+    local keys = {}
+    for _, key in ipairs(PROFESSIONS) do keys[#keys + 1] = key end
+    keys[#keys + 1] = "Mining"
+    local fp = ES.Planner.ForeignProducers(profKey, keys, function(_, d)
+      return not d.ranks or not ctx.skills or ES:GetProfessionSkill(d.skillLine) ~= nil
+    end)
+    if next(fp.producers) then o.foreignProducers = fp end
+  end
   if o.tools == nil then
     local tools = {}
     for _, tool in pairs(ES.Data.Tools or {}) do
@@ -170,7 +183,8 @@ end
 -- Resumen plano de una ruta (para JSON y para comparar el motor con el addon):
 --   reached, net (coste neto), reagentCost, resale (lo que recuperas vendiendo), fees, toolsCost
 --   steps    = { { id, name, from, to, crafts, fee, learn = de dónde se aprende, output, total } }
---   ranks    = { { cap, fee, skill } }                  rangos que hay que entrenar
+--   ranks    = { { cap, fee, skill, level } }           rangos que hay que entrenar (level: el
+--              nivel de personaje que pide, si pide alguno)
 --   shopping = { { itemID, name, quantity, source = "ah" | "vendor", unit, total } }
 --   crafted  = { { itemID, name, quantity, recipe, from, owned } }   lo que se fabrica por el camino
 --              (quantity: las que hay que fabricar; owned: las que salen de tus bolsas; total: lo
@@ -189,7 +203,8 @@ function host.Summary(plan)
       output = r and r.out and r.out[1] or nil }
   end
   for _, rk in ipairs(plan.ranks or {}) do
-    out.ranks[#out.ranks + 1] = { cap = rk.cap, fee = round(rk.fee), skill = rk.skill }
+    out.ranks[#out.ranks + 1] = { cap = rk.cap, fee = round(rk.fee), skill = rk.skill,
+      level = (rk.level or 0) > 0 and rk.level or nil }
   end
   for _, it in ipairs(plan.shopping or {}) do
     out.shopping[#out.shopping + 1] = { itemID = it.itemID, name = names[it.itemID], quantity = it.quantity,

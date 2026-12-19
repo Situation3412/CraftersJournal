@@ -8,7 +8,7 @@ sin compresión en Media/WhatsNew/, con el mismo nombre. El juego pinta solo la 
 ES.WHATS_NEW. Sin dependencias (PNG de 8 bits por canal, RGB o RGBA, sin entrelazar).
 Con --preview escribe además un PNG de cada TGA, para mirarlo.
 
-    python tools/gen_whatsnew_images.py [--preview carpeta]
+    python tools/gen_whatsnew_images.py [nombres...] [--preview carpeta]
 """
 import struct
 import sys
@@ -156,7 +156,11 @@ def main():
     if "--preview" in sys.argv:
         preview = Path(sys.argv[sys.argv.index("--preview") + 1])
         preview.mkdir(parents=True, exist_ok=True)
+    # (con nombres, solo esas: python tools/gen_whatsnew_images.py App Farming)
+    only = {a for a in sys.argv[1:] if not a.startswith("--") and a != (str(preview) if preview else None)}
     for src in sorted(SRC.glob("*.png")):
+        if only and src.stem not in only:
+            continue
         w, h, rows = read_png(src)
         nw, nh = fit(w, h)
         out = OUT / (src.stem + ".tga")

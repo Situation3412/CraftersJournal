@@ -27,13 +27,37 @@ function Scanner.FrameBudget()
   return math.max(BUDGET_MIN, math.min(BUDGET_MAX, BUDGET_SHARE * 1000 / fps))
 end
 -- s esperando al servidor; si no responde, se abandona. Con 60 s, en los días de
--- lanzamiento (reinos llenos) se abandonaban escaneos que el servidor sí iba a mandar
-local TIMEOUT = 120
+-- lanzamiento (reinos llenos) se abandonaban escaneos que el servidor sí iba a mandar.
+-- (forever-slow-ah-scan) Y con 120 s, también: el servidor de Forever tarda a veces más
+-- de 2 min en empezar a mandar las subastas (auxForever vio más de 5 min y espera 10), y
+-- los jugadores sin Auctionator, cuyo escaneo pide el addon, veían «El servidor no
+-- respondió» más o menos la mitad de las veces. Diez minutos, como auxForever
+local TIMEOUT = 600
+-- (forever-slow-ah-scan) Antes de pedir el escaneo propio con la AH moderna, s como mucho
+-- esperando a que la AH acepte peticiones (C_AuctionHouse.IsThrottledMessageSystemReady):
+-- si otra petición está en curso (la búsqueda que hace la ventana de Blizzard al abrirse,
+-- la Lista de compra, otro addon), el servidor tira la nuestra sin decir nada y se
+-- esperaba en balde. Pasado este tiempo se pide igual (a veces la AH se queda en «ocupada»)
+local THROTTLE_WAIT = 10
+-- Veces que se pide el escaneo propio si la AH avisa de que tiró la petición
+-- (AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED en los DROP_WINDOW s siguientes, antes de que
+-- llegue nada)
+local REPLICATE_TRIES = 3
+local DROP_WINDOW = 2
 -- s que el número de subastas debe quedarse quieto para darlas por recibidas: el
 -- servidor las manda por tandas (un escaneo se quedó en 1024 justas con 2 s)
 local STABLE_SECONDS = 4
+-- (partial-ah-scan) Discord 18-12: «la Calculadora da "sin precio" a Dreamfoil aun tras
+-- escanear». Si entre dos tandas el servidor tarda más de STABLE_SECONDS, se leía solo la
+-- primera y ese escaneo a medias sustituía al bueno: faltaban la mayoría de los objetos. Un
+-- número quieto por debajo de SHORT_SHARE de las subastas del último escaneo guardado de
+-- esa AH parece una tanda, no el final: se espera a que siga quieto SHORT_STABLE_SECONDS
+-- (si de verdad hay menos subastas, se guarda igual, solo un poco más tarde)
+local SHORT_SHARE = 0.5
+local SHORT_STABLE_SECONDS = 30
 -- (stuck-ah-scan) s como mucho esperando a que el número de subastas se quede quieto
--- una vez que empiezan a llegar. Antes no había límite: si otro addon (ForeverForge)
+-- una vez que empiezan a llegar (contados desde que empiezan a llegar, no desde la
+-- petición: con TIMEOUT de 10 min, una respuesta lenta no debe quedarse sin tiempo). Antes no había límite: si otro addon (ForeverForge)
 -- seguía moviendo la lista, el botón se quedaba en «5%» para siempre. Un escaneo
 -- completo tarda ~45 s en llegar
 local ARRIVE_LIMIT = 300
@@ -596,24 +620,33 @@ function Scanner:Begin(api, before, own)
 
   before = before or self:CountResults()
 
+  self.sentAt, self.sendTries = nil, nil
   if own then
-    self.ownRequest = true -- para que el gancho no lo tome por otro addon
     if self.api == "legacy" then
+      self.ownRequest = true -- para que el gancho no lo tome por otro addon
       -- Evita un error conocido de la UI clásica con calidad -1
       if ITEM_QUALITY_COLORS and not ITEM_QUALITY_COLORS[-1] then
         ITEM_QUALITY_COLORS[-1] = { r = 0, g = 0, b = 0 }
       end
       pcall(QueryAuctionItems, "", nil, nil, 0, nil, nil, true, false, nil)
+      self.ownRequest = nil
     else
-      pcall(C_AuctionHouse.ReplicateItems)
+      -- (forever-slow-ah-scan) cuando la AH acepte peticiones, y otra vez si la tira
+      ES.SafeRegister(frame, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED")
+      self:SendReplicate(self.scanID, 1)
     end
-    self.ownRequest = nil
   end
 
   -- Contador visible + sondeo por si el evento no llega
   local id = self.scanID
   local started = GetTime()
   local lastCount, stableTicks, changed, emptyTicks = before, 0, false, 0
+  local arrivedAt -- (s desde la petición en que empezaron a llegar: ARRIVE_LIMIT)
+  -- (partial-ah-scan) subastas del último escaneo tuyo de esta AH, para no tomar una tanda
+  -- por el final
+  local prev = type(ES.db.scans) == "table" and ES.db.scans[self.key]
+  local prevTotal = type(prev) == "table" and tonumber(prev.total) or nil
+  local shortSaid
 
   local SafeTick
   local function Tick()
@@ -630,6 +663,7 @@ function Scanner:Begin(api, before, own)
     -- (ya llegan: el otro addon las tiene, y cerrar la AH ahora las pierde, ver Abort)
     if arriving then
       self.arrived, emptyTicks = true, 0
+      arrivedAt = arrivedAt or elapsed
     elseif self.arrived then
       -- Llegaron y la lista se vació antes de leerla (otro addon pidió otro escaneo
       -- completo a la vez). Antes se esperaba hasta TIMEOUT y se decía que el servidor
@@ -648,7 +682,7 @@ function Scanner:Begin(api, before, own)
       self:Abort(L["El servidor no respondió: solo permite un escaneo completo cada 15 min."])
       return
     end
-    if self.arrived and elapsed >= ARRIVE_LIMIT then
+    if self.arrived and elapsed - (arrivedAt or 0) >= ARRIVE_LIMIT then
       ES:ScanLog(string.format("las subastas no dejan de cambiar en %d s (%d, antes %d): se deja", elapsed, count, before))
       self:Abort(L["Las subastas no terminaron de llegar (otro addon puede estar pidiendo datos de la AH a la vez): vuelve a escanear cuando el botón lo permita."])
       return
@@ -666,7 +700,13 @@ function Scanner:Begin(api, before, own)
     if arriving then
       if count == lastCount then
         stableTicks = stableTicks + 1
-        if stableTicks >= STABLE_SECONDS then
+        local short = prevTotal and count < prevTotal * SHORT_SHARE and stableTicks < SHORT_STABLE_SECONDS
+        if short and stableTicks >= STABLE_SECONDS and not shortSaid then
+          shortSaid = true
+          ES:ScanLog(string.format("quieto en %d subastas (el último escaneo tenía %d): parece una tanda, se espera hasta %d s",
+            count, prevTotal, SHORT_STABLE_SECONDS))
+        end
+        if stableTicks >= STABLE_SECONDS and not short then
           -- (la llegada, en una sola línea: antes una por segundo, ~23 en un escaneo
           -- grande, y el registro de 40 perdía las medidas de las fases)
           local fps = Fps()
@@ -688,6 +728,47 @@ function Scanner:Begin(api, before, own)
   end
   SafeTick = Guarded(Tick, "esperando")
   SafeTick()
+end
+
+-- (forever-slow-ah-scan) Pide el escaneo propio con la AH moderna cuando la AH acepta
+-- peticiones (THROTTLE_WAIT s como mucho; luego, igual). `id`: el escaneo que lo pide (si
+-- se canceló o ya llegó, nada); `try`: el intento (REPLICATE_TRIES)
+function Scanner:SendReplicate(id, try, waited)
+  if self.scanID ~= id or self.state ~= "waiting" or self.arrived then return end
+  local A = C_AuctionHouse
+  waited = waited or 0
+  local ok, ready = true, true
+  if A.IsThrottledMessageSystemReady then ok, ready = pcall(A.IsThrottledMessageSystemReady) end
+  ready = not ok or ready
+  if not ready and waited < THROTTLE_WAIT then
+    if waited == 0 then ES:ScanLog("la AH está ocupada con otra petición: se espera para pedir el escaneo") end
+    C_Timer.After(0.2, function() Scanner:SendReplicate(id, try, waited + 0.2) end)
+    return
+  end
+  if not ready then
+    ES:ScanLog(string.format("la AH sigue ocupada tras %d s: se pide el escaneo igual", THROTTLE_WAIT))
+  elseif waited > 0 then
+    ES:ScanLog(string.format("la AH ya acepta peticiones (%.1f s): se pide el escaneo", waited))
+  end
+  self.sentAt, self.sendTries = GetTime(), try
+  self.ownRequest = true -- para que el gancho no lo tome por otro addon
+  pcall(A.ReplicateItems)
+  self.ownRequest = nil
+end
+
+-- La AH avisa de que tiró una petición: si es la nuestra (recién pedida y sin nada
+-- llegado), se vuelve a pedir, hasta REPLICATE_TRIES veces
+function Scanner:OnRequestDropped()
+  if self.state ~= "waiting" or self.follow or self.arrived or self.api ~= "modern" then return end
+  if not self.sentAt or GetTime() - self.sentAt > DROP_WINDOW then return end
+  local try = self.sendTries or 1
+  if try >= REPLICATE_TRIES then
+    ES:ScanLog(string.format("la AH tiró la petición del escaneo (%d veces): se sigue esperando", try))
+    return
+  end
+  ES:ScanLog(string.format("la AH tiró la petición del escaneo (intento %d): se vuelve a pedir", try))
+  self.sentAt = nil
+  self:SendReplicate(self.scanID, try + 1)
 end
 
 function Scanner:CountResults()
@@ -791,6 +872,7 @@ end
 -- propio fotograma (C_Timer.After(0)), sin sumarse al último paso de la anterior
 function Scanner:Process()
   frame:UnregisterEvent(self.event)
+  if frame.UnregisterEvent then pcall(frame.UnregisterEvent, frame, "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end
   self.state = "processing"
   self.phase = "leer"
 
@@ -1229,6 +1311,10 @@ end
 pcall(Scanner.InstallHooks, Scanner)
 
 frame:SetScript("OnEvent", function(_, event)
+  if event == "AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED" then
+    Scanner:OnRequestDropped()
+    return
+  end
   -- Solo se anota: procesar aquí cogía solo la primera tanda; el sondeo de cada
   -- segundo procesa cuando el número de subastas deja de crecer
   if event == Scanner.event and Scanner.state == "waiting" and not Scanner.gotEvent then

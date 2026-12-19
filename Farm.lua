@@ -1,7 +1,7 @@
 local _, ES = ...
 
 ---------------------------------------------------------------------------
--- Farmeo: graba sesiones de farmeo (Start / Pausa / Reanudar / Stop) y apunta cada
+-- Farmeo: graba sesiones de farmeo (Start / Stop; sin pausa) y apunta cada
 -- botín en su actividad (mobs, skinning, pickpocket, mining, herbalism, fishing,
 -- chests) y en el tramo de su zona. Lo guardado (CraftersJournalDB.farm) es el
 -- formato A1 que lee la app de Windows: ver docs/FARM_FORMATS.md. Si cambia algo de
@@ -37,7 +37,10 @@ Farm.GATHER_SPELLS = {
 }
 
 local frame = CreateFrame("Frame")
-local LOOT_EVENTS = { "LOOT_READY", "LOOT_CLOSED", "CHAT_MSG_LOOT", "CHAT_MSG_MONEY", "ZONE_CHANGED_NEW_AREA" }
+-- (PLAYER_ENTERING_WORLD: al entrar o salir de una mazmorra hay pantalla de carga; farm-dungeons)
+-- (CHAT_MSG_SYSTEM: los reinicios de instancia, farm-dungeon-resets)
+local LOOT_EVENTS = { "LOOT_READY", "LOOT_CLOSED", "CHAT_MSG_LOOT", "CHAT_MSG_MONEY", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD",
+  "CHAT_MSG_SYSTEM" }
 local listening = false
 local lastSpell           -- { act =, at = GetTime() }: el último hechizo de recolección
 local window              -- la ventana de botín abierta: { closed =, group =, counted = {} }
@@ -70,11 +73,11 @@ function Farm.Current()
   return farm and farm.current or nil
 end
 
--- "running", "paused" o nil (sin sesión)
+-- "running" o nil (sin sesión); ya no hay pausa (remove-farm-pause)
 function Farm.State()
   local cur = Farm.Current()
   if not cur then return nil end
-  return cur.running and "running" or "paused"
+  return "running"
 end
 
 ---------------------------------------------------------------------------
@@ -82,7 +85,25 @@ end
 ---------------------------------------------------------------------------
 local MAPTYPE_ZONE, MAPTYPE_DUNGEON, MAPTYPE_ORPHAN = 3, 4, 6
 
+-- (farm-dungeons) Dentro de una mazmorra o banda, Forever no tiene mapa (ningún UiMap de
+-- tipo 4: GetBestMapForUnit da nil). El tramo va con mapID = -instanceID (el 8.º valor de
+-- GetInstanceInfo; Zul'Farrak = 209 → -209) y el nombre de la instancia. Los campos de
+-- batalla y arenas no: ahí no se farmea
+local function PlayerInstance()
+  if not (IsInInstance and GetInstanceInfo) then return nil end
+  local inside, kind = IsInInstance()
+  if not inside or (kind ~= "party" and kind ~= "raid") then return nil end
+  local ok, name, _, _, _, _, _, _, iid = pcall(GetInstanceInfo)
+  if not (ok and type(iid) == "number" and iid > 0) then return nil end
+  return -iid, type(name) == "string" and name or nil
+end
+
 function Farm.PlayerMap()
+  local dungeon, dungeonName = PlayerInstance()
+  if dungeon then
+    if not dungeonName or dungeonName == "" then dungeonName = Farm.ZoneName(dungeon) end
+    return dungeon, dungeonName, true
+  end
   local C = C_Map
   local id = C and C.GetBestMapForUnit and C.GetBestMapForUnit("player")
   local name
@@ -104,10 +125,27 @@ end
 
 -- El nombre de una zona por su mapa, en el idioma del juego (o lo guardado)
 function Farm.ZoneName(mapID, saved)
+  if type(mapID) == "number" and mapID < 0 then
+    -- (farm-dungeons) una mazmorra: su nombre en el idioma del juego, o el de Data/Dungeons.lua
+    local name = GetRealZoneText and GetRealZoneText(-mapID)
+    if type(name) == "string" and name ~= "" then return name end
+    if type(saved) == "string" and saved ~= "" then return saved end
+    local d = Farm.Dungeon(mapID)
+    return d and d.name or ("#" .. tostring(mapID))
+  end
   local info = C_Map and C_Map.GetMapInfo and C_Map.GetMapInfo(mapID)
   if info and type(info.name) == "string" and info.name ~= "" then return info.name end
   if type(saved) == "string" and saved ~= "" then return saved end
   return "#" .. tostring(mapID)
+end
+
+-- (farm-dungeons) La mazmorra de un mapID negativo (Data/Dungeons.lua): { name, map, x, y },
+-- con la entrada en el mapa `map` de la zona de fuera; o nil
+function Farm.Dungeon(mapID)
+  if type(mapID) ~= "number" or mapID >= 0 then return nil end
+  local all = ES.Data and ES.Data.Dungeons
+  local d = type(all) == "table" and all[-mapID]
+  return type(d) == "table" and d or nil
 end
 
 local function SegFor(cur, mapID, zone, instance)
@@ -115,15 +153,121 @@ local function SegFor(cur, mapID, zone, instance)
     if seg.mapID == mapID then return seg end
   end
   local seg = { mapID = mapID, zone = zone or "", time = 0, instance = instance and true or false, group = false, acts = {} }
+  if mapID < 0 then seg.runs = 0 end
   cur.segs[#cur.segs + 1] = seg
+  return seg
+end
+
+-- (farm-dungeons) Runs de una mazmorra: cada vez que se entra cuenta uno. El tiempo fuera
+-- (salir, reiniciar, esperar el límite de 5 por hora) se apunta en cur.outside = { mapID de
+-- la mazmorra, time, segs = { [mapID] = s } } y, si se vuelve a la misma mazmorra sin haber
+-- despojado nada fuera y antes de OUTSIDE_MAX, pasa al tramo de la mazmorra: el oro por hora
+-- de la mazmorra cuenta todo el tiempo que cuesta
+Farm.OUTSIDE_MAX = 65 * 60
+
+-- (farm-dungeon-resets, Bruno 12-18) El límite de 5 instancias por hora y los reinicios, para el
+-- panel dentro de una mazmorra. Va en ES.db.dungeonLock (no en A1: la app no lo lee):
+--   entries = { hora, ... } las entradas a una instancia nueva de la última hora,
+--   last = { [instanceID] = hora } la última entrada a cada mazmorra (un reinicio lo vacía),
+--   resets = { session = id de la sesión, n = reinicios en ella }
+-- Una entrada cuenta para el límite si es a una instancia nueva: la primera vez, tras un
+-- reinicio o si la última fue hace más de una hora (la de antes ya se cerró)
+Farm.INSTANCE_LIMIT = 5
+Farm.INSTANCE_WINDOW = 3600
+
+function Farm.DungeonLock()
+  local db = ES.db
+  if not db then return nil end
+  local lock = db.dungeonLock
+  if type(lock) ~= "table" then lock = {} db.dungeonLock = lock end
+  if type(lock.entries) ~= "table" then lock.entries = {} end
+  if type(lock.last) ~= "table" then lock.last = {} end
+  if type(lock.resets) ~= "table" then lock.resets = {} end
+  -- (solo las de la última hora)
+  local now, keep = Now(), {}
+  for _, t in ipairs(lock.entries) do
+    if type(t) == "number" and now - t < Farm.INSTANCE_WINDOW then keep[#keep + 1] = t end
+  end
+  lock.entries = keep
+  return lock
+end
+
+local function NoteDungeonEntry(iid)
+  local lock = Farm.DungeonLock()
+  if not lock then return end
+  local now, last = Now(), lock.last[iid]
+  if type(last) ~= "number" or now - last >= Farm.INSTANCE_WINDOW then
+    lock.entries[#lock.entries + 1] = now
+  end
+  lock.last[iid] = now
+end
+
+-- Un reinicio de instancias (el mensaje del juego INSTANCE_RESET_SUCCESS, «X has been reset.»):
+-- la próxima entrada es a una instancia nueva, y suma a los reinicios de la sesión
+local function OnSystemMessage(msg)
+  local fmt = INSTANCE_RESET_SUCCESS
+  if type(msg) ~= "string" or type(fmt) ~= "string" then return end
+  local pattern = "^" .. fmt:gsub("([%^%$%(%)%.%[%]%*%+%-%?])", "%%%1"):gsub("%%s", ".+") .. "$"
+  if not msg:find(pattern) then return end
+  local lock = Farm.DungeonLock()
+  if not lock then return end
+  lock.last = {}
+  local cur = Farm.Current()
+  if cur then
+    if lock.resets.session ~= cur.id then lock.resets = { session = cur.id, n = 0 } end
+    lock.resets.n = (lock.resets.n or 0) + 1
+  end
+end
+
+-- Lo del panel dentro de una mazmorra: { resets (de la sesión en marcha), used (entradas de la
+-- última hora), limit, freeIn (segundos hasta que sale la más vieja, con el límite lleno) } o
+-- nil fuera de mazmorra o sin sesión
+function Farm.DungeonStatus()
+  local cur = Farm.Current()
+  if not cur then return nil end
+  local id = PlayerInstance()
+  if not id then return nil end
+  local lock = Farm.DungeonLock()
+  if not lock then return nil end
+  local used = #lock.entries
+  local freeIn
+  if used >= Farm.INSTANCE_LIMIT then
+    local oldest = math.huge
+    for _, t in ipairs(lock.entries) do oldest = math.min(oldest, t) end
+    freeIn = math.max(0, oldest + Farm.INSTANCE_WINDOW - Now())
+  end
+  return { resets = lock.resets.session == cur.id and (lock.resets.n or 0) or 0, used = used,
+    limit = Farm.INSTANCE_LIMIT, freeIn = freeIn }
+end
+
+local function EnterMap(cur, prev, id, zone, instance)
+  cur.mapID = id
+  local seg = SegFor(cur, id, zone, instance)
+  if id < 0 and id ~= prev then
+    NoteDungeonEntry(-id)
+    seg.runs = (seg.runs or 0) + 1
+    local out = cur.outside
+    if out and out.mapID == id and out.time <= Farm.OUTSIDE_MAX then
+      for _, s in ipairs(cur.segs) do
+        local t = out.segs[s.mapID]
+        if t and s ~= seg then
+          t = math.min(t, s.time or 0)
+          s.time = (s.time or 0) - t
+          seg.time = seg.time + t
+        end
+      end
+    end
+    cur.outside = nil
+  elseif type(prev) == "number" and prev < 0 and id >= 0 then
+    cur.outside = { mapID = prev, time = 0, segs = {} }
+  end
   return seg
 end
 
 local function CurrentSeg(cur)
   if cur.mapID == nil then
     local id, zone, instance = Farm.PlayerMap()
-    cur.mapID = id
-    return SegFor(cur, id, zone, instance)
+    return EnterMap(cur, nil, id, zone, instance)
   end
   return SegFor(cur, cur.mapID)
 end
@@ -140,6 +284,11 @@ local function Tick(cur)
     if dt > 0 then
       local seg = CurrentSeg(cur)
       seg.time = seg.time + dt
+      local out = cur.outside -- (farm-dungeons: el tiempo fuera de la mazmorra)
+      if out and seg.mapID >= 0 then
+        out.time = out.time + dt
+        out.segs[seg.mapID] = (out.segs[seg.mapID] or 0) + dt
+      end
     end
   end
   cur.mark = now
@@ -269,7 +418,7 @@ function Farm.SamplePath()
 end
 
 ---------------------------------------------------------------------------
--- Start / Pausa / Reanudar / Stop
+-- Start / Stop
 ---------------------------------------------------------------------------
 local ID_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 function Farm.NewID()
@@ -316,28 +465,8 @@ function Farm.Start()
   return cur
 end
 
-function Farm.Pause()
-  local cur = Farm.Current()
-  if not (cur and cur.running) then return false end
-  Tick(cur)
-  cur.running, cur.mark = false, nil
-  Listen(false)
-  Changed()
-  return true
-end
-
-function Farm.Resume()
-  local cur = Farm.Current()
-  if not cur or cur.running then return false end
-  cur.running, cur.mark = true, Now()
-  -- (la zona puede haber cambiado en pausa)
-  local id, zone, instance = Farm.PlayerMap()
-  cur.mapID = id
-  SegFor(cur, id, zone, instance)
-  Listen(true)
-  Changed()
-  return true
-end
+-- (remove-farm-pause, Bruno 12-17) Sin pausa: pausando mientras reaparecen los bichos se inflaba el
+-- oro por hora de un farmeo compartido. Quien tiene que irse, termina la sesión y empieza otra
 
 local function HasLoot(session)
   for _, seg in ipairs(session.segs) do
@@ -357,6 +486,7 @@ local function AddToTotals(totals, session)
       if type(t) ~= "table" then t = { time = 0, money = 0, items = {} } zone[act] = t end
       t.time = t.time + (seg.time or 0)
       t.money = t.money + (a.money or 0)
+      if (seg.runs or 0) > 0 then t.runs = (t.runs or 0) + seg.runs end -- (farm-dungeons)
       for itemID, n in pairs(a.items or {}) do t.items[itemID] = (t.items[itemID] or 0) + n end
       if type(a.mobs) == "table" and next(a.mobs) then
         if type(t.mobs) ~= "table" then t.mobs = {} end
@@ -398,11 +528,12 @@ function Farm.Stop()
   if HasLoot(cur) then
     cur.ended = Now()
     if cur.ended <= cur.started then cur.ended = cur.started + 1 end
-    cur.running, cur.mark, cur.mapID = nil, nil, nil
-    -- (fuera los tramos sin tiempo ni botín, y lo que no tiene mapa: no sirve a nadie)
+    cur.running, cur.mark, cur.mapID, cur.outside = nil, nil, nil, nil
+    -- (fuera los tramos sin tiempo ni botín, y lo que no tiene mapa: no sirve a nadie. Una
+    -- mazmorra va con mapID negativo y sí se guarda: farm-dungeons)
     local segs = {}
     for _, seg in ipairs(cur.segs) do
-      if seg.mapID and seg.mapID > 0 and ((seg.time or 0) > 0 or next(seg.acts)) then segs[#segs + 1] = seg end
+      if type(seg.mapID) == "number" and seg.mapID ~= 0 and ((seg.time or 0) > 0 or next(seg.acts)) then segs[#segs + 1] = seg end
     end
     cur.segs = segs
     if #segs > 0 then
@@ -417,18 +548,15 @@ function Farm.Stop()
 end
 
 -- Reiniciar: borra lo contado en la sesión (sin guardarlo) y empieza otra desde cero,
--- en marcha o en pausa como estaba. Devuelve la nueva
+-- en marcha. Devuelve la nueva
 function Farm.Reset()
   local farm = Farm.DB()
   local cur = farm and farm.current
   if not cur then return nil end
-  local running = cur.running
   Listen(false)
   farm.current = nil
   DropPath(cur.id)
-  local new = Farm.Start()
-  if not running then Farm.Pause() end
-  return new
+  return Farm.Start()
 end
 
 ---------------------------------------------------------------------------
@@ -440,6 +568,7 @@ local CREATURE = { Creature = true, Vehicle = true, Pet = true }
 -- bolsas: desencantar, abrir una caja)
 function Farm.Classify(guid, fishing, spellAct)
   if fishing then return "fishing" end
+  if issecretvalue and issecretvalue(guid) then guid = nil end -- (mazmorras: ES.NpcID)
   local kind = type(guid) == "string" and guid:match("^(%a+)%-") or nil
   if kind == "Item" then return nil end
   if kind == "GameObject" then
@@ -458,7 +587,7 @@ end
 -- [npcID]-[spawn]", también "Vehicle-"), o nil (objetos, mascotas, bolsas, pesca)
 local NPC_GUID = { Creature = true, Vehicle = true }
 function Farm.NpcID(guid)
-  if type(guid) ~= "string" then return nil end
+  if guid == nil or (issecretvalue and issecretvalue(guid)) or type(guid) ~= "string" then return nil end
   local kind, id = guid:match("^(%a+)%-[^-]*%-[^-]*%-[^-]*%-[^-]*%-(%d+)%-")
   if not (kind and NPC_GUID[kind]) then return nil end
   id = tonumber(id)
@@ -468,6 +597,43 @@ end
 -- Las actividades que apuntan qué criaturas se despojan (acts.mobs)
 local MOB_ACTS = { mobs = true, skinning = true, pickpocket = true }
 Farm.MOB_ACTS = MOB_ACTS
+
+---------------------------------------------------------------------------
+-- Dónde matas (farm-run-kill-map): acts[mobs|skinning|pickpocket].kills = { x, y, npcID,
+-- ... }, una terna por criatura despojada (la misma regla que acts.mobs), con x, y en
+-- milésimas del mapa del tramo (enteros de 0 a 1000). Es la posición del jugador al abrir
+-- el botín: el juego no da la del cadáver. Con KILLS_MAX ternas se queda una de cada dos
+---------------------------------------------------------------------------
+Farm.KILLS_MAX = 500
+
+-- Dónde está el jugador en el mapa del tramo, en milésimas, o nil
+function Farm.KillSpot(cur)
+  local mapID = cur and cur.mapID
+  if not (type(mapID) == "number" and mapID > 0) then return nil end
+  local C = C_Map
+  local pos = C and C.GetPlayerMapPosition and C.GetPlayerMapPosition(mapID, "player")
+  local x, y
+  if type(pos) == "table" then
+    if pos.GetXY then x, y = pos:GetXY() else x, y = pos.x, pos.y end
+  end
+  if not (type(x) == "number" and type(y) == "number" and x > 0 and y > 0 and x <= 1 and y <= 1) then return nil end
+  return math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5)
+end
+
+local function AddKill(a, x, y, npcID)
+  local k = a.kills
+  if type(k) ~= "table" then k = {} a.kills = k end
+  local n = #k
+  k[n + 1], k[n + 2], k[n + 3] = x, y, npcID
+  if (n + 3) / 3 >= Farm.KILLS_MAX then
+    -- Lleno: una de cada dos (la primera se queda)
+    local half, count = {}, (n + 3) / 3
+    for i = 1, count, 2 do
+      half[#half + 1], half[#half + 2], half[#half + 3] = k[3 * i - 2], k[3 * i - 1], k[3 * i]
+    end
+    a.kills = half
+  end
+end
 
 local function Valid(entry)
   local closed = entry.win and entry.win.closed
@@ -487,6 +653,7 @@ local function OnLootReady()
   local cur = Farm.Current()
   if not (cur and cur.running) then return end
   window = { counted = {}, group = IsInGroup and IsInGroup() and true or false }
+  window.x, window.y = Farm.KillSpot(cur)
   local fishing = IsFishingLoot and IsFishingLoot() and true or false
   local spellAct = lastSpell and (Clock() - lastSpell.at <= Farm.SPELL_WINDOW) and lastSpell.act or nil
   lastSpell = nil
@@ -522,6 +689,8 @@ end
 
 local function Count(cur, act, win, itemID, qty, money)
   local seg = CurrentSeg(cur)
+  -- (farm-dungeons) botín fuera de la mazmorra: ese tiempo ya es de otro farmeo
+  if seg.mapID >= 0 then cur.outside = nil end
   local a = seg.acts[act]
   if not a then a = { money = 0, loots = 0, items = {} } seg.acts[act] = a end
   if itemID then a.items[itemID] = (a.items[itemID] or 0) + qty end
@@ -534,7 +703,11 @@ local function Count(cur, act, win, itemID, qty, money)
       local mobs = win.mobs and win.mobs[act]
       if mobs and next(mobs) then
         if type(a.mobs) ~= "table" then a.mobs = {} end
-        for _, npcID in pairs(mobs) do a.mobs[npcID] = (a.mobs[npcID] or 0) + 1 end
+        for _, npcID in pairs(mobs) do
+          a.mobs[npcID] = (a.mobs[npcID] or 0) + 1
+          -- (y dónde: farm-run-kill-map)
+          if win.x then AddKill(a, win.x, win.y, npcID) end
+        end
       end
     end
     if win.group then seg.group = true end
@@ -643,8 +816,7 @@ local function OnZoneChanged()
   if not (cur and cur.running) then return end
   Tick(cur) -- (lo de hasta ahora, al tramo de antes)
   local id, zone, instance = Farm.PlayerMap()
-  cur.mapID = id
-  SegFor(cur, id, zone, instance)
+  EnterMap(cur, cur.mapID, id, zone, instance) -- (y los runs de una mazmorra: farm-dungeons)
   Changed()
 end
 
@@ -655,15 +827,13 @@ local function OnLogin()
   local cur = Farm.Current()
   CleanPaths(Farm.DB())
   if not cur then return end
-  if cur.running then
-    cur.mark = Now()
-    local id, zone, instance = Farm.PlayerMap()
-    cur.mapID = id
-    SegFor(cur, id, zone, instance)
-    Listen(true)
-  else
-    cur.mark = nil
-  end
+  -- (una sesión que quedó en pausa con una versión anterior sigue en marcha: ya no hay pausa)
+  cur.running = true
+  cur.mark = Now()
+  local id, zone, instance = Farm.PlayerMap()
+  -- (tras /reload dentro de la misma mazmorra no es otro run: cur.mapID se guarda)
+  EnterMap(cur, cur.mapID, id, zone, instance)
+  Listen(true)
 end
 
 -- Al salir o recargar: lo contado hasta ahora queda guardado
@@ -684,9 +854,12 @@ frame:SetScript("OnEvent", function(_, event, a1, _, a3)
   elseif event == "LOOT_CLOSED" then OnLootClosed()
   elseif event == "CHAT_MSG_LOOT" then OnChatLoot(a1)
   elseif event == "CHAT_MSG_MONEY" then OnChatMoney(a1)
+  elseif event == "CHAT_MSG_SYSTEM" then
+    OnSystemMessage(a1)
+    if ES.FarmUI and ES.FarmUI.RenderPanel then ES.FarmUI.RenderPanel() end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     if a1 == "player" and Farm.GATHER_SPELLS[a3] then lastSpell = { act = Farm.GATHER_SPELLS[a3], at = Clock() } end
-  elseif event == "ZONE_CHANGED_NEW_AREA" then OnZoneChanged()
+  elseif event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" then OnZoneChanged()
   elseif event == "PLAYER_LOGIN" then
     listening = false
     if pathTicker then pathTicker:Cancel() pathTicker = nil end
@@ -728,14 +901,35 @@ local function Chosen(itemID)
   return type(chosen) == "table" and chosen[itemID] or nil
 end
 
+-- Lo que trae de media un objeto que se abre (Mithril Bound Trunk, almejas...: Data/Containers.lua,
+-- container-contents-value): { money, items = { { itemID, count, value } } } de más a menos valor, o nil
+function Farm.Contents(itemID, depth)
+  local box = ES.Data and ES.Data.Containers and ES.Data.Containers[itemID]
+  if type(box) ~= "table" or (depth or 0) > 2 then return nil end
+  local out = { money = tonumber(box.m) or 0, items = {}, value = tonumber(box.m) or 0 }
+  for id, n in pairs(box.i or {}) do
+    local unit = Farm.ItemValue(id, (depth or 0) + 1)
+    out.items[#out.items + 1] = { itemID = id, count = n, value = unit * n }
+    out.value = out.value + unit * n
+  end
+  table.sort(out.items, function(a, b)
+    if a.value ~= b.value then return a.value > b.value end
+    return a.itemID < b.itemID
+  end)
+  return out
+end
+
 -- Lo que vale una unidad: lo que deja venderla en la AH (el mínimo del último escaneo
--- menos la comisión) o lo que paga el vendedor: el elegido o, si no, el mayor.
--- Devuelve valor, "ah" / "vendor" y los dos precios (ah, vendor; 0 si no hay)
-function Farm.ItemValue(itemID)
+-- menos la comisión) o lo que paga el vendedor: el elegido o, si no, el mayor. Una caja que
+-- se abre vale lo que trae de media («contents», Farm.Contents): sin abrirla no vale nada.
+-- Devuelve valor, "ah" / "vendor" / "contents" y los dos precios (ah, vendor; 0 si no hay)
+function Farm.ItemValue(itemID, depth)
   local scan = ES.db and ES:CurrentScan()
   local entry = scan and scan.items and scan.items[itemID]
   local ah = entry and entry.minUnit and entry.minUnit * (1 - Farm.AH_CUT) or 0
   local vendor = ES:VendorSellPrice(itemID) or 0
+  local box = Farm.Contents(itemID, depth)
+  if box then return box.value, "contents", ah, vendor end
   local chosen = Chosen(itemID)
   if chosen == "vendor" and vendor > 0 then return vendor, "vendor", ah, vendor end
   if chosen == "ah" and ah > 0 then return ah, "ah", ah, vendor end
@@ -838,6 +1032,7 @@ function Farm.Zones()
           local row = Row(mapID, act)
           row.time = row.time + (t.time or 0)
           row.money = row.money + (t.money or 0)
+          if (t.runs or 0) > 0 then row.runs = (row.runs or 0) + t.runs end -- (farm-dungeons)
           for itemID, n in pairs(t.items or {}) do row.items[itemID] = (row.items[itemID] or 0) + n end
         end
       end
@@ -856,7 +1051,12 @@ function Farm.Zones()
         end
         row.time = row.time + (seg.time or 0)
         row.money = row.money + (a.money or 0)
-        row.sessions = row.sessions + 1
+        if (seg.runs or 0) > 0 then row.runs = (row.runs or 0) + seg.runs end -- (farm-dungeons)
+        -- (una vez por sesión, aunque pase por la zona en varios tramos; farm-mine-like-spots)
+        if row.last ~= s then row.sessions, row.last = row.sessions + 1, s end
+        -- (farm-sort-spots) cuándo fue tu última sesión ahí, para ordenar por fecha
+        local at = s.ended or s.started
+        if type(at) == "number" and (not row.recent or at > row.recent) then row.recent = at end
         for itemID, n in pairs(a.items or {}) do row.items[itemID] = (row.items[itemID] or 0) + n end
       end
     end
@@ -865,7 +1065,14 @@ function Farm.Zones()
     row.value = Farm.Value(row.items, row.money)
     row.perHour = Farm.PerHour(row.value, row.time)
     row.also = Farm.AlsoOf(row.co, row.time)
-    row.co = nil
+    row.co, row.last = nil, nil
+    -- (farm-dungeons) en una mazmorra: runs por hora, lo que da un run y cuánto dura (con el
+    -- tiempo fuera entre runs: Farm.OUTSIDE_MAX)
+    if (row.runs or 0) > 0 and row.time > 0 then
+      row.runsPerHour = row.runs * 3600 / row.time
+      row.runValue = row.value / row.runs
+      row.runSeconds = row.time / row.runs
+    end
   end
   table.sort(list, function(a, b)
     local pa, pb = a.perHour or -1, b.perHour or -1
@@ -876,11 +1083,34 @@ function Farm.Zones()
   return list
 end
 
+-- Los bichos matados de una actividad de un tramo (farm-kill-counts): solo en `mobs`, los
+-- cadáveres despojados (la suma de `mobs`, o `loots` en las sesiones que no lo apuntan).
+-- Despellejar o robar al mismo bicho no lo cuenta otra vez; sin botín, el juego no avisa
+function Farm.KillCount(activity, a)
+  if activity ~= "mobs" or type(a) ~= "table" then return 0 end
+  local n = 0
+  if type(a.mobs) == "table" and next(a.mobs) then
+    for _, c in pairs(a.mobs) do if type(c) == "number" and c > 0 then n = n + c end end
+    return n
+  end
+  return (type(a.loots) == "number" and a.loots > 0) and a.loots or 0
+end
+
+-- Los bichos matados en una sesión (la que está en marcha o una guardada), en todas sus zonas
+function Farm.SessionKills(s)
+  local n = 0
+  for _, seg in ipairs(type(s) == "table" and s.segs or {}) do
+    if type(seg.acts) == "table" then n = n + Farm.KillCount("mobs", seg.acts.mobs) end
+  end
+  return n
+end
+
 -- Los despojos de tus sesiones guardadas en un spot (zona y actividad), para el % de
--- botín de la vista de detalle: { loots, time, items = { [itemID] = n } }. Solo cuentan
--- los tramos que apuntan sus despojos (acts.loots > 0); los de totals no los tienen
+-- botín de la vista de detalle: { loots, time, items = { [itemID] = n }, kills (bichos
+-- matados, farm-kill-counts) }. Solo cuentan los tramos que apuntan sus despojos
+-- (acts.loots > 0); los de totals no los tienen
 function Farm.SpotLoots(mapID, activity)
-  local out = { loots = 0, time = 0, items = {} }
+  local out = { loots = 0, time = 0, items = {}, kills = 0 }
   local farm = Farm.DB()
   for _, s in ipairs(farm and farm.sessions or {}) do
     for _, seg in ipairs(s.segs or {}) do
@@ -888,6 +1118,7 @@ function Farm.SpotLoots(mapID, activity)
       if type(a) == "table" and type(a.loots) == "number" and a.loots > 0 then
         out.loots = out.loots + a.loots
         out.time = out.time + (seg.time or 0)
+        out.kills = out.kills + Farm.KillCount(activity, a)
         for itemID, n in pairs(a.items or {}) do out.items[itemID] = (out.items[itemID] or 0) + n end
       end
     end
@@ -917,6 +1148,58 @@ function Farm.SpotKills(mapID, activity)
     for _, seg in ipairs(type(s) == "table" and s.segs or {}) do
       local a = seg.mapID == mapID and type(seg.acts) == "table" and seg.acts[activity]
       if type(a) == "table" then Add(a.mobs) end
+    end
+  end
+  return out
+end
+
+-- Tus sesiones guardadas en un spot como un farmeo con muestras (farm-mine-like-spots), para el
+-- mismo visor que los de la comunidad (FarmData.Runs): { items = { { itemID, perHour } } (todos los
+-- que cayeron, con hours = 0: ninguno es raro, tu media tampoco los aparta), hours = 0, samples = { { day, level, seconds, moneyPerHour, money, items =
+-- { { itemID, perHour, count } }, sessionID, kills = { x, y, npcID, ... } o nil, killed (bichos matados, solo en
+-- `mobs`; farm-kill-counts) } } }, de la más nueva a la más vieja. Cada muestra,
+-- lo que hizo esa sesión en la zona con esa actividad; las de menos de MIN_RATE_TIME, fuera
+function Farm.SpotRuns(mapID, activity)
+  local out = { items = {}, hours = 0, samples = {} }
+  local seen = {}
+  local farm = Farm.DB()
+  local sessions = farm and farm.sessions or {}
+  for i = #sessions, 1, -1 do
+    local s = sessions[i]
+    local time, money, items, found, kills, killed = 0, 0, {}, false, nil, 0
+    for _, seg in ipairs(type(s) == "table" and s.segs or {}) do
+      local a = seg.mapID == mapID and type(seg.acts) == "table" and seg.acts[activity]
+      if type(a) == "table" then
+        found = true
+        time = time + (seg.time or 0)
+        money = money + (a.money or 0)
+        killed = killed + Farm.KillCount(activity, a)
+        for itemID, n in pairs(a.items or {}) do items[itemID] = (items[itemID] or 0) + n end
+        -- (dónde mataste en esa sesión, farm-run-kill-map)
+        if type(a.kills) == "table" then
+          for i = 1, #a.kills - 2, 3 do
+            kills = kills or {}
+            kills[#kills + 1], kills[#kills + 2], kills[#kills + 3] = a.kills[i], a.kills[i + 1], a.kills[i + 2]
+          end
+        end
+      end
+    end
+    if found and time >= Farm.MIN_RATE_TIME then
+      local list = {}
+      for itemID, n in pairs(items) do
+        list[#list + 1] = { itemID = itemID, perHour = n * 3600 / time, count = n }
+        if not seen[itemID] then
+          seen[itemID] = true
+          out.items[#out.items + 1] = { itemID = itemID, perHour = n * 3600 / time }
+        end
+      end
+      table.sort(list, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.itemID < b.itemID
+      end)
+      out.samples[#out.samples + 1] = { day = tonumber(s.started) or 0, level = tonumber(s.level) or 0,
+        seconds = time, moneyPerHour = money * 3600 / time, money = money, items = list, sessionID = s.id,
+        kills = kills, killed = activity == "mobs" and killed or nil }
     end
   end
   return out

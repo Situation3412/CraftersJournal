@@ -181,7 +181,13 @@ local function GoFor(e, s)
     return WP.Target("vendor", e.recipe.scroll)
   end
   if s.kind == "quest" then return function() return WP.QuestStarter(s.quest) end end
-  if s.kind == "drop" and s.drops.npcs[1] then return function() return WP.Nearest(s.drops.npcs) end end
+  -- Botín: el mob más cercano, de cualquier bando (WP.NearestMob). Sin ninguno que
+  -- los datos conozcan, sin botón
+  if s.kind == "drop" then
+    for _, id in ipairs(s.drops.npcs) do
+      if WP.NPC(id) then return function() return WP.NearestMob(s.drops.npcs) end end
+    end
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -364,7 +370,14 @@ function ES.UI.StyleCollectionRow(row)
   if row.selected then row:SetBackdropBorderColor(1, 0.82, 0.25, 1) end
 end
 
-local FillRow
+local FillRow, ShiftItem, ReagentIDs
+
+-- Lo que busca Mayús+clic en una receta: lo que fabrica (el icono que se ve); sin objeto
+-- (encantamientos), su pergamino. En la AH moderna, el nombre del objeto también saca
+-- el «Recipe: …» (Bruno, 2026-12-16: Mayús+clic en Elixir of Minor Spirit no hacía nada)
+function ShiftItem(e)
+  return e and (e.itemID or e.recipe and e.recipe.scroll)
+end
 
 -- Lista virtual: solo existen las filas que caben a la vista (más una); al
 -- desplazarse se recolocan y se rellenan con las recetas que tocan
@@ -380,7 +393,11 @@ local function PlaceRows(frame)
     if k <= count and list[i] then
       if not row then
         row = CreateRow(frame.content)
-        row:SetScript("OnClick", function(self) ES:SelectCollectionEntry(frame, self.entry) end)
+        row:SetScript("OnClick", function(self)
+          -- Mayús+clic, como en las bolsas: lo busca en la AH abierta (o su enlace en el chat)
+          if IsShiftKeyDown and IsShiftKeyDown() then ES:ItemShiftClick(ShiftItem(self.entry)) end
+          ES:SelectCollectionEntry(frame, self.entry)
+        end)
         frame.rows[k] = row
       end
       row:ClearAllPoints()
@@ -536,6 +553,23 @@ local function CreateDetail(frame)
     GameTooltip:Show()
   end)
   d.icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- Mayús+clic en el icono: lo busca en la AH, como en la lista (ShiftItem)
+  d.icon:SetScript("OnClick", function()
+    if IsShiftKeyDown and IsShiftKeyDown() then ES:ItemShiftClick(ShiftItem(frame.selected)) end
+  end)
+  -- «Buscar»: los materiales de la receta en Auctionator (solo si lo tienes; si no, no sale)
+  d.atrButton = CreateFrame("Button", nil, d, "UIPanelButtonTemplate")
+  d.atrButton:SetSize(80, 22)
+  d.atrButton:SetPoint("TOPRIGHT", -10, -10)
+  d.atrButton:SetText(L["Buscar"])
+  d.atrButton:SetScript("OnClick", function() ES:AuctionatorSearchReagents(frame.selected) end)
+  d.atrButton:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine(L["Buscar los materiales en Auctionator"], 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  d.atrButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  d.atrButton:Hide()
   d.title = Label(d, "", "GameFontNormalLarge")
   d.title:SetPoint("TOPLEFT", d.icon, "TOPRIGHT", 10, -1)
   d.title:SetPoint("RIGHT", -12, 0)
@@ -572,6 +606,7 @@ function ES:RenderCollectionDetail(frame)
   if not e then
     d.icon.tex:SetTexture(nil)
     d.icon.item, d.icon.spell = nil, nil
+    d.atrButton:Hide()
     d.title:SetText("")
     d.sub:SetText("")
     d.status:SetText(GREY .. L["Elige una receta de la lista."] .. "|r")
@@ -585,6 +620,10 @@ function ES:RenderCollectionDetail(frame)
   d.icon.item = e.itemID
   d.icon.spell = e.id -- (el hechizo de la receta: sin objeto, su tooltip)
   d.title:SetText(r.name or "?")
+  -- (con el botón a la vista, el nombre se corta antes de llegar a él)
+  local atr = ES:AuctionatorSearchAvailable() and #ReagentIDs(e) > 0
+  d.atrButton:SetShown(atr)
+  d.title:SetPoint("RIGHT", atr and d.atrButton or d, atr and "LEFT" or "RIGHT", atr and -6 or -12, 0)
   d.sub:SetText((r.scroll and (RecipeWord(r) .. ES.SEP) or (L["Instructor"] .. ES.SEP)) .. profName .. " " .. e.level
     .. GREY .. "  " .. ES.SEP .. "  |r" .. Thresholds({ e.level, r.t[2], r.t[3], r.t[4] })) -- naranja = nivel para aprenderla
   local status
@@ -634,14 +673,22 @@ function ES:RenderCollectionDetail(frame)
   -- Precios: pergamino, fabricar, vender lo fabricado y beneficio
   local scanned = frame.data.scanned
   Section(d, L["Precios"])
-  if r.scroll then
+  -- (los de Merchant's Favor se ligan al recogerlo: sin fila de la AH si no hay ninguno)
+  if r.scroll and (e.scrollAH or not r.favor) then
     local ahText = e.scrollAH and string.format(L["%s · %d a la venta"], ES.Money(e.scrollAH), e.scrollListings)
       or GREY .. (scanned and L["no hay ninguno"] or L["sin escanear"]) .. "|r"
     KV(d, RecipeWord(r) .. L[" en la AH"], ahText, e.scrollAH and ES.ahOpen and {
       onClick = function() ES:SearchAuction(r.scroll) end, hint = L["Clic: buscar el pergamino en la Casa de Subastas."] } or { item = r.scroll })
-    if r.scrollPrice then KV(d, RecipeWord(r) .. L[" en el vendedor"], ES.Money(r.scrollPrice)) end
   end
-  KV(d, L["Fabricar 1"], e.cost and ES.UI.Signed(e.cost) or (GREY .. L["faltan precios"] .. "|r"))
+  if r.scroll and r.scrollPrice then KV(d, RecipeWord(r) .. L[" en el vendedor"], ES.Money(r.scrollPrice)) end
+  -- Si a algún material le falta el precio, el coste de los que lo tienen y cuántos
+  -- faltan (antes, «faltan precios» con uno solo; openspec recipe-card-partial-cost)
+  local craftText
+  if e.cost then craftText = ES.UI.Signed(e.cost)
+  elseif e.partialCost and e.partialCost > 0 then
+    craftText = ES.UI.Signed(e.partialCost) .. GREY .. string.format(L[" + %d sin precio"], e.missingPrices) .. "|r"
+  else craftText = GREY .. (scanned and L["faltan precios"] or L["sin escanear"]) .. "|r" end
+  KV(d, L["Fabricar 1"], craftText)
   if e.itemID then
     -- Lo que dan TODAS las unidades de una fabricación (Shadow Oil da 2), para que
     -- cuadre con "Fabricar 1" y el beneficio; con varias, también el precio de cada una
@@ -679,7 +726,8 @@ function ES:RenderCollectionDetail(frame)
 
   -- Materiales de una fabricación, con su icono grande. Si el juego aún no ha
   -- cargado alguno, se repinta cuando llegue (GET_ITEM_INFO_RECEIVED)
-  local reagents = e.reagents and #e.reagents > 0 and e.reagents or nil
+  local reagents = e.reagents and #e.reagents > 0 and e.reagents
+    or e.partialReagents and #e.partialReagents > 0 and e.partialReagents or nil
   if reagents or r.r then
     Section(d, L["Materiales"])
     for _, rg in ipairs(reagents or r.r) do
@@ -687,12 +735,64 @@ function ES:RenderCollectionDetail(frame)
       local loaded, _, icon = ES:GetItemData(item)
       if not loaded then frame.pendingItems = true end
       KV(d, string.format("|T%s:%d|t  %s× %s", icon or 134400, MATERIAL_ICON, ES.Num(qty), ES:ItemName(item) or (L["Objeto "] .. item)),
-        reagents and ES.Money(rg.cost or 0) or "", { item = item, height = MATERIAL_ICON + 4 })
+        reagents and (rg.missing and (GREY .. L["sin precio"] .. "|r") or ES.Money(rg.cost or 0)) or "", { item = item, height = MATERIAL_ICON + 4 })
     end
   end
   if e.itemID and not ES:GetItemData(e.itemID) then frame.pendingItems = true end
   for i = d.used + 1, #d.lines do d.lines[i]:Hide() end
   d.content:SetHeight(math.max(1, d.y))
+end
+
+-- Los materiales de una fabricación (ids), los mismos que salen en «Materiales»
+-- (y cuántos de cada uno: { { item, qty }, ... })
+function ReagentIDs(e)
+  local out = {}
+  local list = e and (e.reagents and #e.reagents > 0 and e.reagents
+    or e.partialReagents and #e.partialReagents > 0 and e.partialReagents or e.recipe and e.recipe.r) or {}
+  for _, rg in ipairs(list) do
+    local item = rg.item or rg[1]
+    if item then out[#out + 1] = { item, rg.qty or rg[2] or 1 } end
+  end
+  return out
+end
+
+-- La búsqueda de varios objetos de Auctionator (su API pública, v1). La avanzada lleva
+-- la cantidad de cada material (Bruno, 2026-12-16: «3× Flask of Mojo»), exacta; si no
+-- está, la exacta o la normal, solo con el nombre (`advanced` dice cuál es). Sin
+-- Auctionator, nil (y el botón «Buscar» no sale)
+local function AuctionatorSearch()
+  local api = type(Auctionator) == "table" and type(Auctionator.API) == "table" and Auctionator.API.v1
+  if type(api) ~= "table" then return nil end
+  if type(api.MultiSearchAdvanced) == "function" then return api.MultiSearchAdvanced, true end
+  if type(api.MultiSearchExact) == "function" then return api.MultiSearchExact end
+  if type(api.MultiSearch) == "function" then return api.MultiSearch end
+end
+
+function ES:AuctionatorSearchAvailable()
+  return AuctionatorSearch() ~= nil
+end
+
+-- Botón «Buscar» del detalle: los materiales de la receta en la pestaña de compras de
+-- Auctionator (Bruno, 2026-12-16). Solo con la AH abierta (si no, Auctionator no busca)
+function ES:AuctionatorSearchReagents(e)
+  local search, advanced = AuctionatorSearch()
+  if not (search and e) then return false end
+  if not self:IsAuctionHouseOpen() then
+    self:Print(L["Abre la Casa de Subastas para buscar los materiales en Auctionator."])
+    return false
+  end
+  local terms, seen = {}, {}
+  for _, rg in ipairs(ReagentIDs(e)) do
+    local name = self:ItemName(rg[1])
+    if name and not seen[name] then
+      seen[name] = true
+      terms[#terms + 1] = advanced and { searchString = name, isExact = true, quantity = rg[2] } or name
+    end
+  end
+  if #terms == 0 then return false end
+  local ok, err = pcall(search, "CraftersJournal", terms)
+  if not ok then self:Print(L["Auctionator no ha podido buscar: "] .. tostring(err)) end
+  return ok
 end
 
 -- Elegir una receta: se marca en la lista y se pinta su ficha

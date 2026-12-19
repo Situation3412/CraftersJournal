@@ -332,3 +332,186 @@ test("recetas sabidas: dos personajes con el mismo nombre, y el alter sale con s
   e = expect(e, "la receta no sale en la colección")
   expect_eq(table.concat(e.alts or {}, ","), "Bruno", "alters que la saben")
 end)
+
+-- Bruno (12/12): en la ficha de Pattern: Wizardweave Robe (botín de Dark Caster, Eastern
+-- Plaguelands), «Show on map» decía «None of your faction known nearby.»: buscaba un PNJ de
+-- tu bando y los mobs son hostiles. Ahora marca dónde aparece el mob
+test("Recetas: «Marcar en el mapa» de una receta de botín marca dónde está el mob", function()
+  SKILLS[ES.Data.Tailoring.skillLine] = { 270, 300 }
+  OpenPage("patterns")
+  ES:SelectPage("pattern:Tailoring")
+  RunTimers()
+  local frame = ES:GetMainFrame().pages["pattern:Tailoring"].collectionFrame
+  expect(frame and frame.data, "la colección de Sastrería no se ha pintado")
+  local e
+  for _, x in ipairs(frame.data.entries) do if x.id == 18446 then e = x end end -- Wizardweave Robe
+  e = expect(e, "Wizardweave Robe no está en la colección de Sastrería")
+  ES:SelectCollectionEntry(frame, e)
+  RunTimers()
+  local line
+  for i = 1, frame.detail.used do
+    local l = frame.detail.lines[i]
+    if l.onClick and (l.left:GetText() or ""):find("Dark Caster", 1, true) then line = l end
+  end
+  line = expect(line, "la fuente «Botín: Dark Caster» no tiene «Marcar en el mapa»")
+  local marked
+  TomTom = { AddWaypoint = function(_, map, x, y, opts) marked = { map, x, y, opts.title } return 1 end }
+  PRINTS = {}
+  line:GetScript("OnClick")(line)
+  for _, p in ipairs(PRINTS) do
+    expect(not p:find(ES.L["No se conoce ninguno de tu bando cerca."], 1, true), "dice «%s»", p)
+  end
+  marked = expect(marked, "no ha marcado nada en el mapa")
+  expect_eq(marked[1], 1423, "mapa (Eastern Plaguelands)")
+  expect_eq(marked[4], "Dark Caster", "a quién")
+end)
+
+-- Bruno (12/12): la ficha de «Enchant 2H Weapon - Spellblasting» decía «Fabricar 1: faltan
+-- precios» porque uno de sus 4 materiales no estaba en la AH (RecipeCost da nil con uno
+-- solo), sin decir cuál; y «Receta en la AH: no hay ninguno» en una receta de Merchant's
+-- Favor, cuyo pergamino se liga al recogerlo (openspec recipe-card-partial-cost)
+test("Recetas: con un material sin precio, el coste de los demás y cuál falta", function()
+  local SPELL, BLOOD = 1219580, 12938 -- Blood of Heroes: ni vendedor ni receta
+  local r = expect(ES.Data.Enchanting.recipes[SPELL], "Enchant 2H Weapon - Spellblasting no está en los datos")
+  expect(r.favor, "ya no es de Merchant's Favor: la prueba no prueba nada")
+  SKILLS[ES.Data.Enchanting.skillLine] = { 300, 300 }
+  local want = 0
+  for i, rg in ipairs(r.r) do
+    if rg[1] ~= BLOOD then SetPrice(rg[1], 1000 * i) want = want + 1000 * i * rg[2] end
+  end
+  local items = ES.db.scans[ES:RealmKey()].items
+  items[BLOOD], items[r.scroll] = nil, nil
+  OpenPage("patterns")
+  ES:SelectPage("pattern:Enchanting")
+  RunTimers()
+  local frame = ES:GetMainFrame().pages["pattern:Enchanting"].collectionFrame
+  expect(frame and frame.data, "la colección de Encantamiento no se ha pintado")
+  local e
+  for _, x in ipairs(frame.data.entries) do if x.id == SPELL then e = x end end
+  e = expect(e, "Spellblasting no está en la colección")
+  expect(e.cost == nil, "con Blood of Heroes sin precio tiene coste completo (%s)", tostring(e.cost))
+  expect(e.profit == nil, "beneficio sin coste completo")
+  expect_eq(e.partialCost, want, "coste de los 3 materiales con precio")
+  expect_eq(e.missingPrices, 1, "materiales sin precio")
+  ES:SelectCollectionEntry(frame, e)
+  RunTimers()
+  local L = ES.L
+  local craft, blood, ahRow
+  for i = 1, frame.detail.used do
+    local l = frame.detail.lines[i]
+    local left, right = l.left:GetText() or "", l.right and l.right:GetText() or ""
+    if left == L["Fabricar 1"] then craft = right end
+    if left:find("Blood of Heroes", 1, true) then blood = right end
+    if left:find(L[" en la AH"], 1, true) then ahRow = left end
+  end
+  craft = expect(craft, "la ficha no tiene «Fabricar 1»")
+  expect(craft:find(ES.Money(want), 1, true), "«Fabricar 1» = «%s», sin el coste de los otros 3 (%s)", craft, ES.Money(want))
+  expect(craft:find(string.format(L[" + %d sin precio"], 1), 1, true), "«Fabricar 1» = «%s», no dice que falta 1", craft)
+  expect(blood and blood:find(L["sin precio"], 1, true), "la fila de Blood of Heroes no dice «sin precio» (%s)", tostring(blood))
+  expect(ahRow == nil, "receta de favor sin ninguno en la AH: sale «%s»", tostring(ahRow))
+end)
+
+-- openspec recipes-ah-search (Bruno, 2026-12-16): en Recetas, Mayús+clic en el icono de
+-- Elixir of Minor Spirit no hacía nada; y un botón «Buscar» (solo con Auctionator) que
+-- busca en Auctionator los materiales de la receta
+local function AlchemyEntry(id)
+  SKILLS[ES.Data.Alchemy.skillLine] = { 1, 75 }
+  OpenPage("patterns")
+  ES:SelectPage("pattern:Alchemy")
+  RunTimers()
+  local frame = ES:GetMainFrame().pages["pattern:Alchemy"].collectionFrame
+  expect(frame and frame.data, "la colección de Alquimia no se ha pintado")
+  for _, x in ipairs(frame.data.entries) do if x.id == id then return frame, x end end
+  expect(false, "la receta %d no está en la colección de Alquimia", id)
+end
+local MINOR_SPIRIT, MINOR_SPIRIT_ITEM = 1250793, 250344
+
+test("Mayús+clic en una receta (fila e icono del detalle) la busca en la AH", function()
+  AuctionFrame:Show()
+  FireEvent("AUCTION_HOUSE_SHOW")
+  local searched = {}
+  ES.SearchAuction = function(_, id) searched[#searched + 1] = id end
+  local frame, e = AlchemyEntry(MINOR_SPIRIT)
+  -- La fila (con el icono): busca lo que fabrica y además la elige
+  local row = frame.rows[1]
+  expect(row, "la lista no tiene filas")
+  row.entry = e -- (la fila que pinta Elixir of Minor Spirit, esté donde esté en la lista)
+  IsShiftKeyDown = function() return false end
+  row:GetScript("OnClick")(row)
+  expect_eq(#searched, 0, "un clic sin Mayús en la fila busca en la AH")
+  expect_eq(frame.selected, e, "un clic en la fila no la elige")
+  IsShiftKeyDown = function() return true end
+  row.entry = e -- (al elegirla, la lista se ha vuelto a pintar)
+  row:GetScript("OnClick")(row)
+  expect_eq(searched[1], MINOR_SPIRIT_ITEM, "Mayús+clic en la fila")
+  -- El icono grande del detalle
+  local icon = frame.detail.icon
+  icon:GetScript("OnClick")(icon)
+  expect_eq(searched[2], MINOR_SPIRIT_ITEM, "Mayús+clic en el icono del detalle")
+  IsShiftKeyDown = function() return false end
+  icon:GetScript("OnClick")(icon)
+  expect_eq(#searched, 2, "un clic sin Mayús en el icono busca en la AH")
+end)
+
+test("el botón «Buscar» de una receta no sale sin Auctionator", function()
+  local frame, e = AlchemyEntry(MINOR_SPIRIT)
+  ES:SelectCollectionEntry(frame, e)
+  RunTimers()
+  expect(not frame.detail.atrButton:IsShown(), "el botón «Buscar» sale sin Auctionator")
+end)
+
+test("el botón «Buscar» busca los materiales de la receta en Auctionator", function()
+  InstallAuctionator()
+  local calls = {}
+  Auctionator.API.v1.MultiSearchExact = function(caller, terms) calls[#calls + 1] = { caller = caller, terms = terms } end
+  local said = {}
+  ES.Print = function(_, msg) said[#said + 1] = msg end
+  local frame, e = AlchemyEntry(MINOR_SPIRIT)
+  ES:SelectCollectionEntry(frame, e)
+  RunTimers()
+  local b = frame.detail.atrButton
+  expect(b:IsShown(), "el botón «Buscar» no sale con Auctionator")
+  expect_eq(b:GetText(), ES.L["Buscar"], "texto del botón")
+  -- AH cerrada: no busca, lo dice
+  b:GetScript("OnClick")(b)
+  expect_eq(#calls, 0, "busca en Auctionator con la AH cerrada")
+  expect_eq(said[1], ES.L["Abre la Casa de Subastas para buscar los materiales en Auctionator."], "aviso de AH cerrada")
+  -- AH abierta: un término por material, con su nombre
+  AuctionFrame:Show()
+  FireEvent("AUCTION_HOUSE_SHOW")
+  b:GetScript("OnClick")(b)
+  expect_eq(#calls, 1, "no busca en Auctionator con la AH abierta")
+  expect_eq(calls[1].caller, "CraftersJournal", "quién busca")
+  local want = {}
+  for _, rg in ipairs(e.recipe.r) do want[#want + 1] = ES:ItemName(rg[1]) end
+  expect_eq(table.concat(calls[1].terms, "|"), table.concat(want, "|"), "los materiales buscados")
+  expect_eq(#calls[1].terms, 3, "Elixir of Minor Spirit lleva 3 materiales")
+end)
+
+-- Bruno, 2026-12-16 13:29: la lista de Auctionator, con la cantidad de cada material
+-- (su búsqueda avanzada lleva `quantity`; la exacta de antes solo el nombre)
+test("el botón «Buscar» pasa a Auctionator la cantidad de cada material", function()
+  InstallAuctionator()
+  local calls, exact = {}, 0
+  Auctionator.API.v1.MultiSearchExact = function() exact = exact + 1 end
+  Auctionator.API.v1.MultiSearchAdvanced = function(caller, terms) calls[#calls + 1] = { caller = caller, terms = terms } end
+  AuctionFrame:Show()
+  FireEvent("AUCTION_HOUSE_SHOW")
+  local frame, e = AlchemyEntry(MINOR_SPIRIT)
+  ES:SelectCollectionEntry(frame, e)
+  RunTimers()
+  local b = frame.detail.atrButton
+  b:GetScript("OnClick")(b)
+  expect_eq(exact, 0, "usa la búsqueda sin cantidades teniendo la avanzada")
+  expect_eq(#calls, 1, "no busca en Auctionator")
+  expect_eq(calls[1].caller, "CraftersJournal", "quién busca")
+  local terms = calls[1].terms
+  expect_eq(#terms, #e.recipe.r, "un término por material")
+  for i, rg in ipairs(e.recipe.r) do
+    local t = terms[i]
+    expect_eq(t.searchString, ES:ItemName(rg[1]), "material %d: nombre", i)
+    expect_eq(t.quantity, rg[2], "material %d: cantidad", i)
+    expect_eq(t.isExact, true, "material %d: búsqueda exacta", i)
+  end
+  expect_eq(terms[1].quantity, 2, "Elixir of Minor Spirit lleva 2 del primero")
+end)

@@ -146,7 +146,9 @@ test("sin Auctionator, los demás marcos no oyen el aviso mientras llega el esca
   expect(other._events.AUCTION_ITEM_LIST_UPDATE, "el otro marco no vuelve a estar apuntado al acabar")
 end, { state = "empty" })
 
-test("sin Auctionator, si el servidor no responde en 2 min se deja de esperar y los marcos vuelven a oír", function()
+-- (forever-slow-ah-scan) Eran 2 min; el servidor de Forever tarda a veces más en empezar a
+-- mandar las subastas: ahora 10 min, como auxForever
+test("sin Auctionator, si el servidor no responde en 10 min se deja de esperar y los marcos vuelven a oír", function()
   AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
   AH_RESPONDS = false
   local other = CreateFrame("Frame")
@@ -154,9 +156,9 @@ test("sin Auctionator, si el servidor no responde en 2 min se deja de esperar y 
   OpenAH()
   ES.Scanner:Start()
   expect(ES.Scanner:IsBusy(), "no espera el escaneo propio")
-  RunTimers(60)
-  expect(ES.Scanner:IsBusy(), "a los 60 s ya no espera")
-  RunTimers(70)
+  RunTimers(300)
+  expect(ES.Scanner:IsBusy(), "a los 5 min ya no espera (Forever tarda a veces más de 2 min)")
+  RunTimers(310)
   AH_RESPONDS = true
   expect(not ES.Scanner:IsBusy(), "sigue esperando sin respuesta")
   CheckCancelSaid(0, "El servidor no respondió: solo permite un escaneo completo cada 15 min.")
@@ -192,6 +194,146 @@ test("sin Auctionator, con la AH moderna (la de Forever) se pide ReplicateItems 
   local scan = expect(ES.db.scans[ES:RealmKey()], "no se guardó el escaneo")
   expect_eq(scan.items[2318].minUnit, 25, "Light Leather")
   expect_eq(scan.items[2589].minUnit, 18, "Linen Cloth")
+end, { state = "empty" })
+
+-- (forever-slow-ah-scan) Varios jugadores sin Auctionator, 2026-12-15: el escaneo «falla la
+-- mitad de las veces». El addon pedía el escaneo y esperaba 2 min; en Forever el servidor
+-- tarda a veces más en empezar a mandarlo (auxForever: más de 5 min), y si la AH estaba
+-- con otra petición (la búsqueda de la ventana de Blizzard al abrirse...) tiraba la nuestra
+local function ModernAH(opts)
+  opts = opts or {}
+  local ah = { replicated = 0, got = false }
+  QueryAuctionItems = nil
+  C_AuctionHouse = {
+    IsThrottledMessageSystemReady = function() return NOW >= (opts.busyUntil or 0) end,
+    ReplicateItems = function()
+      ah.replicated = ah.replicated + 1
+      local dropped = NOW < (opts.busyUntil or 0) or ah.replicated <= (opts.drops or 0)
+      if dropped then
+        C_Timer.After(0.1, function() FireEvent("AUCTION_HOUSE_THROTTLED_MESSAGE_DROPPED") end)
+        return
+      end
+      C_Timer.After(opts.answer or 3, function() ah.got = true FireEvent("REPLICATE_ITEM_LIST_UPDATE") end)
+    end,
+    GetNumReplicateItems = function() return ah.got and #AUCTIONS or 0 end,
+    GetReplicateItemInfo = function(i) return GetAuctionItemInfo("list", i + 1) end,
+    GetReplicateItemTimeLeft = function(i) return AUCTIONS[i + 1] and AUCTIONS[i + 1].tl - 1 end,
+  }
+  return ah
+end
+
+test("sin Auctionator, el servidor tarda 4 min en mandar las subastas: se espera y se guarda", function()
+  AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
+  local ah = ModernAH({ answer = 240 })
+  OpenAH()
+  ES.Scanner:Start()
+  RunTimers(200)
+  expect(ES.Scanner:IsBusy(), "a los 200 s se dejó de esperar (antes, a los 120 s: «El servidor no respondió»)")
+  RunTimers(120)
+  expect(not ES.Scanner:IsBusy(), "el escaneo no termina")
+  expect_eq(ah.replicated, 1, "veces que se pidió ReplicateItems")
+  local scan = expect(ES.db.scans[ES:RealmKey()], "no se guardó el escaneo que llegó a los 4 min")
+  expect_eq(scan.items[2318].minUnit, 25, "Light Leather")
+  expect(not ES:LastScanFail(), "dice que el escaneo se canceló")
+end, { state = "empty" })
+
+-- (partial-ah-scan) Discord 18-12: con «Precios: tu escaneo · hace 9 min», la Calculadora
+-- daba «sin precio» a Dreamfoil y Mountain Silversage y vendía Greater Arcane Elixir al
+-- vendedor. El servidor manda las subastas por tandas: si tardaba más de 4 s entre una y
+-- otra, se guardaba solo la primera, y ese escaneo a medias sustituía al bueno
+local DREAMFOIL, SILVERSAGE, GAE = 13463, 13465, 13454
+local function TrancheAH(first, gap)
+  local ah = ModernAH()
+  local answered
+  local replicate = C_AuctionHouse.ReplicateItems
+  C_AuctionHouse.ReplicateItems = function()
+    replicate()
+    answered = NOW + 3
+  end
+  C_AuctionHouse.GetNumReplicateItems = function()
+    if not ah.got then return 0 end
+    return NOW < answered + gap and first or #AUCTIONS
+  end
+  return ah
+end
+
+local function ManyAuctions(n)
+  AUCTIONS = {}
+  for i = 1, n do
+    local item = i <= n / 10 and 2318 or ({ DREAMFOIL, SILVERSAGE, GAE })[i % 3 + 1]
+    AUCTIONS[i] = { item = item, count = 1, buyout = item == 2318 and 25 or 5000 + i, owner = "Ana", tl = 4 }
+  end
+end
+
+test("las subastas llegan en dos tandas con 10 s entre medias: se guardan todas", function()
+  ManyAuctions(1000)
+  ES.db.scans[ES:RealmKey()].total = 1000 -- (el último escaneo, completo)
+  TrancheAH(100, 10)
+  OpenAH()
+  ES.Scanner:Start()
+  RunTimers()
+  expect(not ES.Scanner:IsBusy(), "el escaneo no termina")
+  local scan = ES.db.scans[ES:RealmKey()]
+  expect_eq(scan.total, 1000, "subastas guardadas (100: solo la primera tanda)")
+  for _, id in ipairs({ DREAMFOIL, SILVERSAGE, GAE }) do
+    expect(scan.items[id] and scan.items[id].minUnit, "el escaneo guardado no tiene precio de %d", id)
+  end
+  local log = table.concat(ES.db.scanLog or {}, "\n")
+  expect(log:find("parece una tanda", 1, true), "el registro no dice que se esperó a la tanda siguiente: %s", log)
+end, { state = "scan" })
+
+test("si de verdad hay muchas menos subastas que en el último escaneo, se guardan igual", function()
+  ManyAuctions(100)
+  ES.db.scans[ES:RealmKey()].total = 1000
+  ModernAH()
+  OpenAH()
+  ES.Scanner:Start()
+  RunTimers(20)
+  expect(ES.Scanner:IsBusy(), "a los 20 s ya se dio por acabado un escaneo con la décima parte de subastas")
+  RunTimers()
+  expect(not ES.Scanner:IsBusy(), "el escaneo no termina")
+  expect_eq(ES.db.scans[ES:RealmKey()].total, 100, "subastas guardadas")
+  expect(not ES:LastScanFail(), "dice que el escaneo se canceló")
+end, { state = "scan" })
+
+test("sin Auctionator, con la AH ocupada al pulsar Escanear: se pide cuando acepta peticiones", function()
+  AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
+  local opts = {}
+  local ah = ModernAH(opts)
+  OpenAH()
+  opts.busyUntil = NOW + 2 -- (OpenAH adelanta el reloj)
+  ES.Scanner:Start()
+  expect_eq(ah.replicated, 0, "se pidió con la AH ocupada (la AH la tira sin decir nada)")
+  RunTimers()
+  expect(not ES.Scanner:IsBusy(), "el escaneo no termina")
+  expect_eq(ah.replicated, 1, "veces que se pidió ReplicateItems")
+  expect(ES.db.scans[ES:RealmKey()], "no se guardó el escaneo")
+  local log = table.concat(ES.db.scanLog or {}, "\n")
+  expect(log:find("ocupada con otra petición", 1, true), "el registro no dice que se esperó a la AH: %s", log)
+end, { state = "empty" })
+
+test("sin Auctionator, la AH tira la petición del escaneo: se vuelve a pedir", function()
+  AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
+  local ah = ModernAH({ drops = 1 })
+  OpenAH()
+  ES.Scanner:Start()
+  RunTimers()
+  expect(not ES.Scanner:IsBusy(), "el escaneo no termina")
+  expect_eq(ah.replicated, 2, "veces que se pidió ReplicateItems (la primera, tirada)")
+  expect(ES.db.scans[ES:RealmKey()], "no se guardó el escaneo")
+end, { state = "empty" })
+
+test("sin Auctionator, la AH se queda en «ocupada»: se pide igual a los 10 s y como mucho 3 veces", function()
+  AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
+  local opts = {}
+  local ah = ModernAH(opts)
+  OpenAH()
+  opts.busyUntil = NOW + 10000
+  ES.Scanner:Start()
+  RunTimers(60)
+  expect(ah.replicated >= 1, "no se pidió nunca con la AH atascada en «ocupada»")
+  expect(ah.replicated <= 3, "se pidió %d veces", ah.replicated)
+  expect(ES.Scanner:IsBusy(), "dejó de esperar al minuto")
 end, { state = "empty" })
 
 -- Con Auctionator cargado y el modo de escaneo Crafter's Journal: solo Crafter's Journal
@@ -391,7 +533,7 @@ test("las subastas llegan y la lista se vacía: se deja pronto y no se culpa al 
   ES.Scanner:Start()
   expect(ES.Scanner:IsBusy(), "no espera el escaneo")
   RunTimers(20)
-  expect(not ES.Scanner:IsBusy(), "con la lista vacía, sigue esperando (hasta los 120 s)")
+  expect(not ES.Scanner:IsBusy(), "con la lista vacía, sigue esperando (hasta los 10 min)")
   CheckCancelSaid(printed, "Las subastas empezaron a llegar, pero la lista se vació antes de poder leerla: quizá otro addon pidió otro escaneo completo a la vez.")
   local server = ES.L["El servidor no respondió: solo permite un escaneo completo cada 15 min."]
   expect(not table.concat(PRINTS, "\n", printed + 1):find(server, 1, true), "culpa al servidor, que sí respondió")
@@ -556,16 +698,16 @@ test("cambiar de modo con el escaneo de otro addon (no Auctionator) en curso: se
   expect_eq(scan.items[2318].minUnit, 25, "Light Leather")
 end, { state = "empty" })
 
-test("con Auctionator, si el servidor no responde en 2 min se deja de esperar", function()
+test("con Auctionator, si el servidor no responde en 10 min se deja de esperar", function()
   InstallAuctionator()
   AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
   AH_RESPONDS = false
   OpenAH()
   ES.Scanner:Start()
   expect(ES.Scanner:IsBusy(), "no espera el escaneo de Auctionator")
-  RunTimers(60)
-  expect(ES.Scanner:IsBusy(), "a los 60 s ya no espera (los reinos llenos tardan)")
-  RunTimers(70)
+  RunTimers(300)
+  expect(ES.Scanner:IsBusy(), "a los 5 min ya no espera (los reinos llenos tardan)")
+  RunTimers(310)
   AH_RESPONDS = true
   expect(not ES.Scanner:IsBusy(), "sigue esperando sin respuesta")
   CheckCancelSaid(0, "El servidor no respondió: solo permite un escaneo completo cada 15 min.")
@@ -614,8 +756,9 @@ test("escaneo de Auctionator a medio leer al cerrar la AH: lo dice en el chat y 
   expect(ES.db.scans[ES:RealmKey()] == before, "guardó un escaneo a medio leer")
   CheckCancelSaid(printed, CLOSED_MID_READ)
   ES:UpdateLastScan()
-  expect(ES:GetMainFrame().lastScan:GetText():find(ES.L["Cancelado · último: "], 1, true),
-    "la cabecera dice «%s» y no que se canceló", tostring(ES:GetMainFrame().lastScan:GetText()))
+  local head = ES:GetMainFrame().lastScan:GetText()
+  expect(head:find(ES.L["Cancelado"] .. ES.SEP, 1, true) and head:find(ES.L["Precios: tu escaneo"], 1, true),
+    "la cabecera dice «%s» y no que se canceló con tu escaneo al lado", tostring(head))
 end, { state = "scan" })
 
 -- Con Auctionator y el botón Escanear oculto, la cabecera solo decía «Último escaneo» o
@@ -634,7 +777,9 @@ test("botón Escanear oculto: la cabecera dice que escanea y el %", function()
   expect(ES.Scanner:IsBusy(), "ya no escanea: la prueba llega tarde")
   local text = main.lastScan:GetText() or ""
   expect(text:find(scanning, 1, true) and text:find("%d+%%"), "mientras escanea, la cabecera dice «%s»", text)
-  RunTimers(10)
+  -- (1 subasta frente a las miles del escaneo de antes: parece una tanda y se espera 30 s
+  -- quieta antes de leerla, partial-ah-scan)
+  RunTimers(40)
   expect(not ES.Scanner:IsBusy(), "el escaneo no acaba")
   text = main.lastScan:GetText() or ""
   expect(text:find(ES.L["Precios: tu escaneo"], 1, true), "al acabar, la cabecera dice «%s»", text)
@@ -2603,8 +2748,8 @@ end
 
 test("pregunta sin casilla (noCheck): siempre pregunta, y Escape la cancela", function()
   local yes, cancels = 0, 0
-  ES.db.noPostConfirm = true -- (el aviso de anunciar apagado con su casilla)
-  ES:Confirm({ key = "noPostConfirm", title = "T", text = "X", onYes = function() yes = yes + 1 end })
+  ES.db.noBulkConfirm = true -- (un aviso apagado con su casilla)
+  ES:Confirm({ key = "noBulkConfirm", title = "T", text = "X", onYes = function() yes = yes + 1 end })
   expect_eq(yes, 1, "con la opción apagada, el aviso normal no se hace sin preguntar")
   ES:Confirm({ noCheck = true, title = "T", text = "X", onYes = function() yes = yes + 1 end,
     onCancel = function() cancels = cancels + 1 end })
@@ -2613,11 +2758,47 @@ test("pregunta sin casilla (noCheck): siempre pregunta, y Escape la cancela", fu
   expect(not d.check._shown and not d.note._shown, "la pregunta sin casilla enseña la casilla")
   d:Hide() -- (Escape)
   expect_eq(cancels, 1, "Escape no cancela la pregunta")
-  ES.db.noPostConfirm = nil
-  ES:Confirm({ key = "noPostConfirm", title = "T", text = "X", onYes = function() end, onNo = function() yes = -1 end })
+  ES.db.noBulkConfirm = nil
+  ES:Confirm({ key = "noBulkConfirm", title = "T", text = "X", onYes = function() end, onNo = function() yes = -1 end })
   expect(d.check._shown, "el aviso normal ya no enseña su casilla")
   d:Hide()
   expect(yes ~= -1, "Escape hizo la acción de «No» (onNo)")
+end, { state = "scan" })
+
+test("fit-ui-texts: los botones de la pregunta crecen con su texto y la ventana con ellos", function()
+  local long = "Mettre en vente quand même" -- (el «Anunciar igual» francés: no cabía en 120 px)
+  ES:Confirm({ noCheck = true, title = "T", text = "X", yes = long, no = "Non", onYes = function() end })
+  local d = ES.ConfirmFrame()
+  local okW, noW, dW = rawget(d.ok, "_width"), rawget(d.cancel, "_width"), rawget(d, "_width")
+  expect(okW >= d.ok:GetTextWidth() + 16, "«%s» (%d px) no cabe en su botón (%s)", long, d.ok:GetTextWidth(), tostring(okW))
+  expect_eq(noW, 120, "el botón corto, como siempre")
+  expect(dW >= 2 * okW + 8 + 32, "los botones se salen de la ventana: %s y %s en %s", tostring(okW), tostring(noW), tostring(dW))
+  d:Hide()
+  -- Con textos cortos, todo como antes
+  ES:Confirm({ noCheck = true, title = "T", text = "X", onYes = function() end })
+  expect(rawget(d.ok, "_width") == 120 and rawget(d, "_width") == 380, "con textos cortos cambió el tamaño: %s, %s",
+    tostring(rawget(d.ok, "_width")), tostring(rawget(d, "_width")))
+  d:Hide()
+end, { state = "scan" })
+
+test("fit-ui-texts: los botones del aviso del escaneo automático caben en los 4 idiomas", function()
+  ES.Scanner.AuctionatorSlash = function() return true end
+  OpenAH()
+  for _, lang in ipairs({ "es", "en", "de", "fr", "ru" }) do
+    ES.lang = lang
+    ES.db.noAutoscanNotice = nil
+    ES:ShowAutoscanNotice(15)
+    local n = expect(ES.autoscanNotice, "no sale el aviso")
+    local sum = 0
+    for _, b in ipairs({ n.options, n.never }) do
+      local w = rawget(b, "_width")
+      sum = sum + w
+      expect(w >= b:GetTextWidth() + 16, "[%s] «%s» (%d px) no cabe en su botón (%d)", lang, b:GetText(), b:GetTextWidth(), w)
+    end
+    expect(rawget(n, "_width") >= sum + 8 + 12, "[%s] los botones se salen del aviso", lang)
+    n:Hide()
+  end
+  ES.lang = "es"
 end, { state = "scan" })
 
 -- Anuncia 5 a 1g cada uno, 24 h, y deja pasar el fotograma. Devuelve la pregunta del addon
@@ -2628,17 +2809,11 @@ local function Post()
   return d and d._shown and d.pending and d or nil
 end
 
--- El panel de vender de la AH decía «2 × 8s 99c», su pregunta «a 8s» y anunciaba a 8s:
--- se perdían los cobres (Discord). Todo anuncio va con cobres (Forever los admite), y la
--- pregunta dice el mismo precio que la fila
+-- El panel de vender de la AH decía «2 × 8s 99c» y anunciaba a 8s: se perdían los cobres
+-- (Discord). Todo anuncio va con cobres (Forever los admite)
 test("anunciar con cobres: el panel de vender anuncia a 8s 99c, no a 8s", function()
   PostingAH({ commodity = true }, function(ah)
-    ES.db.noPostConfirm = nil
     ES.AuctionSell.Post(POST_ITEM, 2, 899, 8)
-    local d = expect(ES.ConfirmFrame(), "no sale la pregunta de anunciar")
-    local text = tostring(d.text:GetText())
-    expect(text:find(ES.Money(899), 1, true), "la pregunta no dice 8s 99c: %s", text)
-    d.pending.onYes()
     local call = expect(ah.calls[1], "no llama a la AH")
     expect_eq(call[1], "PostCommodity", "llamada")
     expect_eq(call[5], 899, "precio anunciado")
@@ -2649,30 +2824,27 @@ test("anunciar con cobres: el panel de vender anuncia a 8s 99c, no a 8s", functi
   end)
 end, { state = "scan" })
 
--- La duración de las opciones (ES.db.auctionHours) vale también para lo que anuncia la
--- ruta (Sell.Post sin duración); sin fijar, 24 h. Y la pregunta dice esa duración
-test("duración de las opciones: lo que anuncia la ruta va con ella (sin fijar, 24 h)", function()
+-- La duración elegida en la ventana de vender (ES.db.auctionHours) vale también para lo
+-- que anuncia la ruta (Sell.Post sin duración); sin fijar, 24 h
+test("duración elegida: lo que anuncia la ruta va con ella (sin fijar, 24 h)", function()
   PostingAH({ commodity = true }, function(ah)
-    ES.db.noPostConfirm = nil
     for i, case in ipairs({ { nil, 3, 24 }, { 2, 1, 2 }, { 8, 2, 8 }, { 24, 3, 24 } }) do
       ES.db.auctionHours = case[1]
       ES.Ledger.pendingPost = nil
       ES.AuctionSell.Post(POST_ITEM, 2, 899, nil) -- (como la ruta: SaleAction, ProfessionUI.lua)
-      local d = expect(ES.ConfirmFrame(), "no sale la pregunta de anunciar")
-      local text = tostring(d.text:GetText())
-      expect(text:find("(" .. case[3] .. " h)", 1, true), "%s h: la pregunta no dice la duración: %s", tostring(case[1]), text)
-      d.pending.onYes()
       local call = expect(ah.calls[i], "no llama a la AH")
       expect_eq(call[3], case[2], tostring(case[1]) .. " h: índice de duración de la AH")
-      d:Hide()
     end
     ES.db.auctionHours = nil
   end)
 end, { state = "scan" })
 
--- Con precios de hace más de una hora (Ledger.OLD_PRICES), antes de anunciar: ¿igual o
--- escaneas antes? Una sola pregunta, también con una unidad; su casilla la apaga
-test("precios viejos: antes de anunciar pregunta si anuncias igual o escaneas", function()
+-- (simplify-addon-options, Bruno 18-12) Anunciar ya no pregunta: ni «¿Anunciar N × X?» con
+-- varias unidades ni «Precios de la AH viejos» con un escaneo viejo (anunciar comprueba la
+-- AH en vivo: ese doble clic hace de confirmación). Aunque quede guardado de las opciones
+-- quitadas, anuncia directamente y no escanea
+test("anunciar no pregunta: ni con varias unidades ni con precios viejos", function()
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h)
   PostingAH({ commodity = true }, function(ah)
     local scan = ES.db.scans[ES:RealmKey()]
     local when, start = scan.time, ES.Scanner.Start
@@ -2681,36 +2853,38 @@ test("precios viejos: antes de anunciar pregunta si anuncias igual o escaneas", 
     local ok, err = pcall(function()
       scan.time = time() - 2 * 3600 - 60
       ES.db.noPostConfirm, ES.db.noOldPricesConfirm = nil, nil
-      ES.AuctionSell.Post(POST_ITEM, 1, 899, 8)
-      local d = expect(ES.ConfirmFrame(), "no sale la pregunta de los precios viejos")
-      if not d then return end
-      expect(d._shown, "la pregunta de los precios viejos no se ve")
-      expect_eq(tostring(d.title:GetText()), ES.L["Precios de la AH viejos"], "título")
-      local text = tostring(d.text:GetText())
-      expect(text:find("2 h", 1, true) and text:find(ES.Money(899), 1, true), "la pregunta no dice las horas y el precio: %s", text)
-      expect(#ah.calls == 0, "anuncia sin esperar a la respuesta")
-      -- «Escanear antes»: escanea y no anuncia
-      d.pending.onNo()
-      expect_eq(scans, 1, "«Escanear antes» no escanea")
-      expect(#ah.calls == 0, "«Escanear antes» anuncia")
-      d:Hide()
-      -- «Anunciar igual»: anuncia a ese precio, sin otra pregunta
-      ES.Ledger.pendingPost = nil
-      ES.AuctionSell.Post(POST_ITEM, 2, 899, 8)
-      d = ES.ConfirmFrame()
-      expect_eq(tostring(d.title:GetText()), ES.L["Precios de la AH viejos"], "título con dos unidades")
-      d.pending.onYes()
-      local call = expect(ah.calls[1], "«Anunciar igual» no anuncia")
+      ES.AuctionSell.Post(POST_ITEM, 5, 899, 8)
+      local d = ES.ConfirmFrame()
+      expect(not (d and d._shown), "pregunta antes de anunciar")
+      local call = expect(ah.calls[1], "no anuncia directamente")
       if call then expect_eq(call[5], 899, "precio anunciado") end
-      d:Hide()
-      -- Apagada (su casilla u opciones): anuncia sin preguntar
-      ES.db.noOldPricesConfirm = true
-      ES.Ledger.pendingPost = nil
-      ES.AuctionSell.Post(POST_ITEM, 1, 899, 8)
-      expect(ah.calls[2], "con el aviso apagado no anuncia directamente")
+      expect_eq(scans, 0, "escanea al anunciar")
+      -- La línea naranja de la ventana sigue diciendo que el escaneo es viejo
+      expect(tostring(ES.Ledger:PostPriceWarning()):find("2 h", 1, true), "la línea naranja no dice la edad")
     end)
     scan.time, ES.Scanner.Start = when, start
-    ES.db.noOldPricesConfirm = nil
+    if not ok then error(err, 0) end
+  end)
+end, { state = "scan" })
+
+-- El corte de precios viejos (6 h fijas; CommunityPrices.STALE_MINUTES) decide la línea
+-- naranja de la ventana de vender: con un corte de 30 min, un escaneo de hace 45 min
+-- está viejo; con el de verdad (6 h), no
+test("precios viejos: la línea naranja de la ventana de vender usa el corte de 6 h", function()
+  PostingAH({ commodity = true }, function(ah)
+    local scan = ES.db.scans[ES:RealmKey()]
+    local when = scan.time
+    local ok, err = pcall(function()
+      scan.time = time() - 45 * 60
+      expect_eq(ES.CommunityPrices.StaleMinutes(), 360, "el corte no es de 6 h")
+      expect(ES.Ledger:PostPriceWarning() == nil, "con 6 h, línea naranja con 45 min")
+      ES.db.scanStaleMinutes = 30 -- (guardado de la opción quitada: ya no cuenta)
+      expect(ES.Ledger:PostPriceWarning() == nil, "lo guardado de «Precios viejos a partir de» sigue contando")
+      ES.db.scanStaleMinutes = nil
+      ES.CommunityPrices.STALE_MINUTES = 30
+      expect(tostring(ES.Ledger:PostPriceWarning()):find("45 min", 1, true), "la línea naranja no dice la edad")
+    end)
+    scan.time = when
     if not ok then error(err, 0) end
   end)
 end, { state = "scan" })
@@ -3009,7 +3183,7 @@ test("precios de la comunidad: más nuevos que tu escaneo, mandan (sin guardarse
   OpenMain()
   ES:UpdateLastScan()
   local text = ES:GetMainFrame().lastScan:GetText() or ""
-  expect(text:find(ES.L["Precios: comunidad"], 1, true), "la cabecera no dice que es de la comunidad: %s", text)
+  expect(text:find(ES.L["Precios: de la app"], 1, true), "la cabecera no dice que vienen de la app: %s", text)
 end, { state = "scan" })
 
 test("precios de la comunidad: con tu escaneo de hace menos de 1 h más, el tuyo", function()
@@ -3111,11 +3285,14 @@ test("precios de la comunidad: el tuyo 30 min más viejo que el de la comunidad,
   expect(ES:CurrentScan() == own, "la de la comunidad tiene más de 72 h: tu escaneo viejo")
 end, { state = "scan" })
 
-test("origen de los precios: «comunidad · hace 25 min» y «tu escaneo · hace 3 h», con color por edad y tooltip neutro", function()
+test("origen de los precios: «de la app · hace 25 min» y «tu escaneo · hace 3 h», con color por edad y tooltip sin membresía ni enlaces", function()
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h: el de por defecto es 6 h desde el 16-12)
   local CP, L = ES.CommunityPrices, ES.L
   expect_eq(CP.SourceText(nil), nil, "sin escaneo")
   local community = CP.SourceText({ time = time() - 25 * 60, community = true })
-  expect_eq(community, "|cff40ff40" .. L["Precios: comunidad"] .. ES.SEP .. string.format(L["hace %d min"], 25) .. "|r", "comunidad")
+  expect_eq(community, "|cff40ff40" .. L["Precios: de la app"] .. ES.SEP .. string.format(L["hace %d min"], 25) .. "|r", "comunidad")
+  -- change prices-from-app-label: los de la comunidad se notan que vienen de la app
+  expect(community:lower():find("app", 1, true), "la etiqueta no dice que vienen de la app: %s", community)
   local own = CP.SourceText({ time = time() - 3 * 3600 })
   expect_eq(own, "|cffffd100" .. L["Precios: tu escaneo"] .. ES.SEP .. string.format(L["hace %d h"], 3) .. "|r", "tuyo")
   expect(CP.SourceText({ time = time() - 30 * 3600 }):find("^|cff9d9d9d"), "más de 24 h: gris")
@@ -3126,30 +3303,70 @@ test("origen de los precios: «comunidad · hace 25 min» y «tu escaneo · hace
   ES:UpdateLastScan()
   local main = ES:GetMainFrame()
   expect_eq(main.lastScan:GetText(), community, "cabecera")
-  -- El tooltip: de dónde salen, cuántos objetos y nada de membresía, app ni enlaces
+  -- El tooltip: que los trae la app, cuántos objetos y nada de membresía ni enlaces
   local all = table.concat(TooltipLines(main.lastScanHover), "\n")
-  expect(all:find(L["Precios de la comunidad"], 1, true), "tooltip sin título: %s", all)
-  expect(all:find(string.format(L["Último escaneo completo de la Casa de Subastas que compartió un jugador. %d objetos."], 2), 1, true),
+  expect(all:find(L["Precios de la app de Crafter's Journal"], 1, true), "tooltip sin título: %s", all)
+  expect(all:find("app de Crafter's Journal", 1, true), "el tooltip no nombra la app: %s", all)
+  expect(all:find(string.format(L["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."], 2), 1, true),
     "tooltip: %s", all)
   expect(all:find(L["Escanea tú para tener también vendedores y escalera de precios."], 1, true), "tooltip: %s", all)
-  for _, bad in ipairs({ "miembro", "member", " app", "http", "www", "%.com" }) do
+  for _, bad in ipairs({ "miembro", "member", "http", "www", "%.com" }) do
     expect(not all:lower():find(bad), "el tooltip dice «%s»: %s", bad, all)
   end
   main.lastScanHover._scripts.OnLeave(main.lastScanHover)
 end, { state = "empty" })
 
-test("textos del origen de los precios: ni membresía, ni app, ni enlaces, en ningún idioma", function()
-  local keys = { "Precios: comunidad", "Precios: tu escaneo", "Precios de la comunidad", "Precios de tu escaneo",
-    "Último escaneo completo de la Casa de Subastas que compartió un jugador. %d objetos.",
+-- (Bruno 18-12) Con un intento de escaneo cancelado después de tu escaneo, la cabecera
+-- decía «Cancelado · último: hace 38 min» aunque los precios fueran los de la app: no se
+-- veía de dónde salían. Ahora las dos cosas: «Cancelado · Precios: de la app · hace 38 min»
+test("escaneo cancelado con precios de la app: la cabecera dice las dos cosas", function()
+  local L = ES.L
+  ES.db.scans = { [ES:RealmKey()] = { time = time() - 7 * 86400, total = 1, unique = 1,
+    items = { [2318] = { minUnit = 25, quantity = 5, listings = 1 } } } }
+  ES.db.lastScanFail = { [ES:RealmKey()] = { time = time() - 60, reason = "prueba" } }
+  CommunityAt(time() - 38 * 60)
+  OpenMain()
+  ES:UpdateLastScan()
+  local main = ES:GetMainFrame()
+  local text = main.lastScan:GetText() or ""
+  expect(text:find(L["Cancelado"] .. ES.SEP, 1, true), "no dice que se canceló: %s", text)
+  expect(text:find(L["Precios: de la app"], 1, true), "no dice que los precios son de la app: %s", text)
+  expect(text:find(ES.TimeAgo(time() - 38 * 60), 1, true), "no dice de cuándo son: %s", text)
+  expect(main.lastScanScan and main.lastScanScan.community, "sin el tooltip de la app")
+  -- Sin la app: cancelado y tu escaneo viejo
+  CraftersJournalPrices = nil
+  ES.CommunityPrices.Clear()
+  ES:UpdateLastScan()
+  text = main.lastScan:GetText() or ""
+  expect(text:find(L["Cancelado"] .. ES.SEP, 1, true) and text:find(L["Precios: tu escaneo"], 1, true),
+    "sin la app: %s", text)
+  -- Sin ningún escaneo: «Cancelado · último: nunca», como antes
+  ES.db.scans = {}
+  ES:UpdateLastScan()
+  text = main.lastScan:GetText() or ""
+  expect(text:find(L["Cancelado · último: "] .. L["nunca"], 1, true), "sin escaneo: %s", text)
+end, { state = "empty" })
+
+test("textos del origen de los precios: ni membresía ni enlaces, en ningún idioma; los de la comunidad nombran la app", function()
+  local keys = { "Precios: de la app", "Precios: tu escaneo", "Precios de la app de Crafter's Journal", "Precios de tu escaneo",
+    "La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos.",
     "Escanea tú para tener también vendedores y escalera de precios.",
     "Tu último escaneo completo de la Casa de Subastas. %d objetos." }
   for lang, t in pairs(ES.Locales) do
     for _, k in ipairs(keys) do
       local s = (t[k] or k):lower()
       expect(t[k], "%s: falta «%s»", lang, k)
-      for _, bad in ipairs({ "miembro", "member", "mitglied", "membre", "\209\131\209\135\208\176\209\129\209\130" --[[ "miembro" en ruso, en bytes ]], " app", "http", "www", "%.com" }) do
+      for _, bad in ipairs({ "miembro", "member", "mitglied", "membre", "\209\131\209\135\208\176\209\129\209\130" --[[ "miembro" en ruso, en bytes ]], "http", "www", "%.com" }) do
         expect(not s:find(bad), "%s: «%s» dice «%s»", lang, s, bad)
       end
+    end
+    -- Los de la comunidad dicen que vienen de la app (en ruso, «риложени», en bytes: Lua no pasa la П a minúscula)
+    for _, k in ipairs({ "Precios: de la app", "Precios de la app de Crafter's Journal",
+        "La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos." }) do
+      -- (sin :lower(): en Windows puede cambiar bytes de UTF-8)
+      local s = t[k] or k
+      expect(s:lower():find("app", 1, true) or s:find("\209\128\208\184\208\187\208\190\208\182\208\181\208\189\208\184", 1, true),
+        "%s: «%s» no nombra la app", lang, s)
     end
   end
 end, { state = "empty" })
@@ -3233,7 +3450,7 @@ test("al abrir la AH, junto al botón: de dónde salen los precios y cuánto tie
   local age = expect(b.ageText, "no hay texto de la edad de los precios")
   expect(age:IsShown(), "el texto de la edad no se ve")
   expect_eq(age:GetText(), CP.SourceText(ES:CurrentScan()), "comunidad de hace 25 min")
-  expect(age:GetText():find(L["Precios: comunidad"], 1, true), "no dice comunidad: %s", age:GetText())
+  expect(age:GetText():find(L["Precios: de la app"], 1, true), "no dice que vienen de la app: %s", age:GetText())
   -- Tu escaneo de hace 3 h
   CraftersJournalPrices = nil
   OwnScanAt(time() - 3 * 3600)
@@ -3248,9 +3465,12 @@ test("al abrir la AH, junto al botón: de dónde salen los precios y cuánto tie
   expect(not age:IsVisible(), "con la AH cerrada se ve el texto")
 end, { state = "empty" })
 
-test("el botón de la AH brilla solo sin precios o más viejos que el corte (1 h por defecto), y el tooltip dice si hace falta escanear", function()
+-- (Bruno 16-12: al anunciar se mira la AH en vivo; el botón solo brilla con precios de
+-- más de 6 h y sin otros más nuevos de la app. Aquí, con el corte de 1 h elegido)
+test("el botón de la AH brilla solo sin precios o más viejos que el corte (6 h por defecto), y el tooltip dice si hace falta escanear", function()
   local L = ES.L
-  expect_eq(ES.CommunityPrices.StaleSeconds(), 3600, "umbral por defecto")
+  expect_eq(ES.CommunityPrices.StaleSeconds(), 6 * 3600, "umbral por defecto")
+  ES.CommunityPrices.STALE_MINUTES = 60
   ES.db.scans = {}
   OpenAH()
   local b = expect(CraftersJournalAHButton, "no hay botón encima de la AH")
@@ -3334,6 +3554,7 @@ test("escaneo automático de Auctionator con precios recientes: se lee, el toolt
 end, { state = "empty" })
 
 test("escaneo automático de Auctionator: con precios viejos, apagado o con nuestro botón, nada en el chat", function()
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h: el de por defecto es 6 h desde el 16-12)
   local L = ES.L
   local prefix = L[AUTOSCAN_SAID]:match("^(.-)%(")
   InstallAuctionator()
@@ -3523,6 +3744,7 @@ test("escaneo automático de Auctionator: aviso en la AH con sus opciones, hasta
 end, { state = "empty" })
 
 test("aviso del escaneo automático de Auctionator: sin autoscan, con precios viejos o sin su comando", function()
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h: el de por defecto es 6 h desde el 16-12)
   InstallAuctionator()
   AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
   ES.db.scans = {}
@@ -3597,6 +3819,7 @@ end, { state = "empty" })
 -- de la app?». Pulsaba el botón de encima de la AH para abrir el addon, y ese botón
 -- también escaneaba. Con precios de menos de 2 h ahora solo abre el addon
 test("botón de la AH con precios recientes: abre el addon sin escanear; con precios viejos, escanea", function()
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h: el de por defecto es 6 h desde el 16-12)
   local L = ES.L
   InstallAuctionator()
   AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
@@ -3669,13 +3892,13 @@ end, { state = "empty" })
 -- (choose-scan-stale-minutes) Bruno: elegir en las opciones a partir de cuántos minutos
 -- el botón de la AH escanea (por defecto 60), según la edad de los precios con los que
 -- trabaja el addon (los de la app o el tuyo)
-test("opción «Precios viejos a partir de»: 60 min por defecto, el botón de la AH escanea según lo elegido", function()
+test("precios viejos: 6 h fijas, el botón de la AH escanea según la edad de los precios", function()
   local L = ES.L
   local CP = ES.CommunityPrices
   AUCTIONS = { { item = 2318, count = 5, buyout = 125, owner = "Ana", tl = 4 } }
-  expect_eq(ES.db.scanStaleMinutes, nil, "guardado por defecto")
-  expect_eq(CP.StaleMinutes(), 60, "por defecto")
-  expect_eq(ES.ScanStaleText(), string.format(L["%d h"], 1), "texto por defecto")
+  expect_eq(CP.StaleMinutes(), 360, "por defecto")
+  expect_eq(ES.ScanStaleText(), string.format(L["%d h"], 6), "texto por defecto")
+  ES.CommunityPrices.STALE_MINUTES = 60 -- (lo de abajo, con el corte de 1 h)
   -- Precios de la app de hace 45 min: no escanea
   ES.db.scans = {}
   CommunityAt(time() - 45 * 60)
@@ -3692,7 +3915,7 @@ test("opción «Precios viejos a partir de»: 60 min por defecto, el botón de l
   expect_eq(b:GetText(), L["Crafter's Journal: Escanear"], "texto con 75 min")
   expect(b.stale == true, "con 75 min no brilla")
   -- Con la opción en 120 min, los de 75 min ya no
-  ES.db.scanStaleMinutes = 120
+  ES.CommunityPrices.STALE_MINUTES = 120
   ES:RefreshScanButtons()
   expect_eq(b:GetText(), "Crafter's Journal", "texto con 75 min y la opción en 120")
   expect(b.stale == false, "con 75 min y la opción en 120 brilla")
@@ -3701,19 +3924,19 @@ test("opción «Precios viejos a partir de»: 60 min por defecto, el botón de l
   b._scripts.OnClick(b)
   expect(not ES.Scanner:IsBusy(), "escaneó con 75 min y la opción en 120")
   -- Con 30 min, sí
-  ES.db.scanStaleMinutes = 30
+  ES.CommunityPrices.STALE_MINUTES = 30
   ES:RefreshScanButtons()
   b._scripts.OnClick(b)
   expect(ES.Scanner:IsBusy(), "no escaneó con 75 min y la opción en 30")
   RunTimers()
   -- El verde de la edad sigue el mismo corte
-  ES.db.scanStaleMinutes = 90
+  ES.CommunityPrices.STALE_MINUTES = 90
   expect_eq(CP.AgeColor(80 * 60), "|cff40ff40", "80 min con la opción en 90")
   expect(CP.AgeColor(100 * 60) ~= "|cff40ff40", "100 min con la opción en 90 sale en verde")
   expect_eq(CP.MinutesText(90), string.format(L["%d h %d min"], 1, 30), "90 min")
   expect_eq(CP.MinutesText(45), string.format(L["%d min"], 45), "45 min")
   -- Qué precios se usan no cambia: la app solo manda si es al menos 1 h más nueva
-  ES.db.scanStaleMinutes = 15
+  ES.CommunityPrices.STALE_MINUTES = 15
   expect_eq(CP.MIN_LEAD, 3600, "MIN_LEAD")
 end, { state = "empty" })
 

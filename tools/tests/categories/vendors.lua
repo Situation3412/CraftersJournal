@@ -47,6 +47,26 @@ test("vendedor abierto: ofrece justo lo que falta y lo compra", function()
   note("material %d: pedía %d", itemID, e.need)
 end, { state = "scan" })
 
+test("lista de la Calculadora con materiales «AH»: el vendedor que los vende los ofrece", function()
+  -- (Discord, 0.78.0: Calculadora de Iron Oven ×300, con Simple Flour y Refreshing Spring
+  -- Water marcados «AH» porque la AH estaba igual o 1c más barata; el vendedor los vendía
+  -- y la ventana junto a él no salía: solo miraba lo marcado «vendedor»)
+  local FLOUR, WATER, SPICES = 10284, 159, 3713
+  ES.Shopping.Add("calc", "Iron Oven", {
+    { itemID = FLOUR, quantity = 3000, unit = 162, source = "ah" },
+    { itemID = WATER, quantity = 1500, unit = 4, source = "ah" },
+    { itemID = SPICES, quantity = 1148, unit = 130, source = "ah" },
+  })
+  OpenMerchant({ { item = FLOUR, price = 162 }, { item = WATER, price = 21, batch = 5 } })
+  local got = {}
+  for _, e in ipairs(ES.VendorShop:List()) do got[e.itemID] = e end
+  expect(got[FLOUR], "no ofrece la Simple Flour de la lista de la Calculadora")
+  expect(got[WATER], "no ofrece la Refreshing Spring Water de la lista de la Calculadora")
+  expect_eq(got[FLOUR] and got[FLOUR].need, 3000, "Simple Flour que pide")
+  expect(not got[SPICES], "ofrece algo que este vendedor no vende")
+  CloseMerchant()
+end, { state = "scan" })
+
 test("vendedor que también vende un pergamino que la ruta compra en la AH: no lo propone", function()
   -- (spec route-shopping-mode: el pergamino de la Bolsa roja de lana, a 1c en la AH, va
   -- a la Lista de compra con la AH; el vendedor de recetas no lo ofrece)
@@ -392,6 +412,45 @@ test("vendedor con la lista sin cargar: no se apunta que le falta", function()
   UnitGUID = guid
 end, { boot = false })
 
+-- Dentro de bandas y mazmorras el GUID del PNJ es "secreto" (issecretvalue): leerlo da
+-- "attempt to index local 'guid' (a secret string value, while execution tainted by
+-- 'CraftersJournal')" (CurseForge: el robot de reparaciones de Cima Hyjal; issue #22).
+-- Un secreto de mentira: indexarlo da error, como el de verdad
+test("GUID secreto del PNJ (bandas, mazmorras): vendedor e instructor sin error", function()
+  PoulticeRoute(true)
+  local SECRET = setmetatable({}, { __index = function() error("attempt to index a secret string value", 2) end })
+  local guid, secret = UnitGUID, issecretvalue
+  UnitGUID = function(u) if u == "npc" then return SECRET end return guid(u) end
+  issecretvalue = function(v) return rawequal(v, SECRET) end
+  local okShow, errShow = pcall(OpenMerchant, { { item = 2320, price = 10 } })
+  local okRows, errRows = pcall(VendorRows)
+  local okClose, errClose = pcall(CloseMerchant)
+  -- (un instructor de Alquimia con una receta: Ledger:ReadTrainer lee el GUID)
+  local id, r = next(ES.Data.Alchemy.recipes)
+  local saved = { GetNumTrainerServices, GetTrainerServiceInfo, GetTrainerServiceCost, GetTrainerServiceSkillReq,
+    GetTrainerServiceSkillLine, GetTrainerServiceItemLink, GetTrainerServiceTypeFilter, SetTrainerServiceTypeFilter }
+  GetNumTrainerServices = function() return 1 end
+  GetTrainerServiceInfo = function() return r.nameEN or r.name, "", "available" end
+  GetTrainerServiceCost = function() return 100 end
+  GetTrainerServiceSkillReq = function() return "Alchemy", r.train or 1, true end
+  GetTrainerServiceSkillLine = function() return ES:ProfLabel("Alchemy") end
+  GetTrainerServiceItemLink = function() return nil end
+  GetTrainerServiceTypeFilter = function() return true end
+  SetTrainerServiceTypeFilter = function() end
+  local okTrainer, errTrainer = pcall(function() FireEvent("TRAINER_SHOW") RunTimers() end)
+  pcall(function() FireEvent("TRAINER_CLOSED") RunTimers() end)
+  GetNumTrainerServices, GetTrainerServiceInfo, GetTrainerServiceCost, GetTrainerServiceSkillReq,
+    GetTrainerServiceSkillLine, GetTrainerServiceItemLink, GetTrainerServiceTypeFilter, SetTrainerServiceTypeFilter = unpack(saved, 1, 8)
+  UnitGUID, issecretvalue = guid, secret
+  expect(okShow, "abrir el vendedor da error: %s", tostring(errShow))
+  expect(okRows, "las filas del vendedor dan error: %s", tostring(errRows))
+  expect(okClose, "cerrar el vendedor da error: %s", tostring(errClose))
+  expect(okTrainer, "abrir el instructor da error: %s", tostring(errTrainer))
+  expect_eq(ES.buyTried.npc, nil, "id del vendedor con el GUID secreto")
+  expect_eq(ES.NpcID and ES.NpcID(), nil, "sin PNJ")
+  expect(ES.db.trainerFees and ES.db.trainerFees[id], "el instructor no se ha leído (la prueba no llega al GUID)")
+end, { boot = false })
+
 -- Cada venta o compra trae MERCHANT_UPDATE y BAG_UPDATE_DELAYED, y cada repintado repasa
 -- todas tus bolsas (Inventory:List): antes se repintaba dos veces (PR #8)
 test("vender o comprar: la ventana del vendedor se repinta una vez", function()
@@ -526,4 +585,69 @@ test("vendedor junto al instructor: con Shurome, sin vendedor cerca, los viales 
   local to = vials.go()
   expect(to and WP.Between(to, THATHUNG) <= WP.PLACE_YARDS, "los viales llevan a %s, a %.0f yd de la AH",
     tostring(to and WP.NPC(to).name), to and WP.Between(to, THATHUNG) or -1)
+end, { boot = false })
+
+-- Discord (13 dic): un jugador de la Horda con la ruta de Sastrería iba a Dalaran (Alterac
+-- Mountains) a por Pattern: Azure Silk Cloak (7089) a Norvin Alderman (251997), que solo
+-- atiende a la Alianza. QuestieDB no dice su bando y gen_sources.py lo daba por de los dos;
+-- Dalaran es de la Alianza en Forever (como una capital: DALARAN en gen_sources.py)
+local DALARAN = { map = 1416, x1 = 0.08, x2 = 0.23, y1 = 0.55, y2 = 0.77 }
+
+test("Dalaran es de la Alianza: la Horda no compra Azure Silk Cloak a Norvin Alderman", function()
+  BootHorde()
+  local WP = ES.Waypoints
+  local recipe
+  for _, r in pairs(ES.Data.Tailoring.recipes) do if r.scroll == 7089 then recipe = r end end
+  expect(recipe, "falta Azure Silk Cloak (7089) en los datos")
+  local src = WP.RecipeSource(recipe, {}, true, nil, nil)
+  local names = {}
+  for _, v in ipairs(src.vendors) do names[#names + 1] = WP.NPC(v).name end
+  note("vendedores de la Horda: %s", table.concat(names, ", "))
+  for _, v in ipairs(src.vendors) do
+    expect(v ~= 251997, "la Horda compra Azure Silk Cloak a Norvin Alderman (Dalaran, solo Alianza)")
+  end
+  expect(src.vendors[1], "la Horda se queda sin vendedor de Azure Silk Cloak (tiene a Jun'ha en Hammerfall)")
+  -- Ningún PNJ de Dalaran atiende a la Horda (los buzones, 9000000 en adelante, no son PNJ)
+  local bad = {}
+  for id, n in pairs(ES.Data.NPCs) do
+    if id < 9000000 and n[3] == DALARAN.map and n[4] >= DALARAN.x1 and n[4] <= DALARAN.x2 and n[5] >= DALARAN.y1 and n[5] <= DALARAN.y2
+      and n[2] ~= "A" and n[2] ~= "X" then
+      bad[#bad + 1] = string.format("%s (%d, «%s»)", n[1], id, n[2])
+    end
+  end
+  table.sort(bad)
+  expect(#bad == 0, "PNJ de Dalaran que no son solo de la Alianza: %s", table.concat(bad, ", "))
+end, { boot = false })
+
+local function InDalaran(n)
+  return n and n.map == DALARAN.map and n.x >= DALARAN.x1 and n.x <= DALARAN.x2 and n.y >= DALARAN.y1 and n.y <= DALARAN.y2
+end
+
+-- Discord (18 dic, captura de la 0.78.0): la ruta de Sastrería 140-150 de la Horda decía
+-- «Get Pattern: Azure Silk Cloak · Recipe vendor» con Norvin Alderman en Alterac Mountains.
+-- Lo mismo con la ruta entera: ningún paso de comprar receta de la Horda, en ninguna
+-- profesión, cuenta con un vendedor de Dalaran ni de la Alianza
+test("Dalaran es de la Alianza: ninguna ruta 1-300 de la Horda compra recetas a un vendedor de Dalaran", function()
+  BootHorde()
+  local WP = ES.Waypoints
+  local bad, seen = {}, 0
+  for _, prof in ipairs(ProfessionKeys()) do
+    local plan = PlanRoute(prof, 1, 300)
+    for _, st in ipairs(plan.steps) do
+      local r = st.id and ES.Data[prof].recipes[st.id]
+      local src = r and r.scroll and ES.Planner.RecipeSource(plan.ctx, r)
+      if src and src.buy and src.buy.kind == "vendor" then
+        seen = seen + 1
+        for _, v in ipairs(src.vendors) do
+          local n = WP.NPC(v)
+          if InDalaran(n) or (n and n.side == "A") then
+            bad[#bad + 1] = string.format("%s: %s a %s (%d)", prof, r.name, n.name, v)
+          end
+        end
+      end
+    end
+  end
+  note("%d pasos de comprar receta al vendedor", seen)
+  expect(seen > 0, "las rutas de la Horda no compran ninguna receta al vendedor: la prueba no prueba nada")
+  expect(#bad == 0, "la Horda compra recetas a vendedores que no la atienden:\n    %s", table.concat(bad, "\n    "))
 end, { boot = false })

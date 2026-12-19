@@ -217,8 +217,7 @@ function Ledger:ReadTrainer()
   local changed = 0
   local changedProfs = {}
   local listed, top, low = {}, 0, math.huge
-  local guid = UnitGUID and UnitGUID("npc")
-  local npc = guid and tonumber(guid:match("^%a+%-%d+%-%d+%-%d+%-%d+%-(%d+)%-"))
+  local npc = ES.NpcID()
   for i = 1, GetNumTrainerServices() or 0 do
     local kind = GetTrainerServiceInfo and select(3, GetTrainerServiceInfo(i))
     if kind ~= "header" then
@@ -1009,20 +1008,23 @@ function Ledger.DurationIndex(hours, AH, location, itemID, qty, commodity)
   return #set, set[#set]
 end
 
--- Precios de la AH más viejos que esto: al anunciar se avisa en naranja (sin bloquear;
--- otros vendedores pueden haber bajado el precio)
-Ledger.OLD_PRICES = 3600
+-- Precios de la AH viejos (el corte de precios viejos, 6 h: CommunityPrices.StaleSeconds;
+-- antes, una hora fija): al anunciar se avisa en naranja (sin bloquear; otros vendedores
+-- pueden haber bajado el precio)
 
 -- Estado de los precios a los que se anuncia, para la ventana de vender y el
 -- Inventario: "scanning" (no se anuncia hasta que acabe; con el % hecho),
--- "old" (con las horas) o nil (recientes o sin escaneo, que ya avisa cada ventana)
+-- "old" (con su edad: «hace 45 min», ES.TimeAgo) o nil (recientes o sin escaneo, que ya avisa cada ventana)
 function Ledger:PostPriceState()
   if ES.Scanner and ES.Scanner:IsBusy() then
     return "scanning", math.floor((ES.Scanner.progress or 0) * 100)
   end
   local scan = ES:CurrentScan()
-  if scan and scan.time and time() - scan.time > Ledger.OLD_PRICES then
-    return "old", math.floor((time() - scan.time) / 3600)
+  -- (con la AH que deja buscar, al anunciar se mira la más barata de ahora: el escaneo viejo
+  -- no importa y el aviso «Escanea antes de anunciar» sobraba, Bruno 16-12)
+  if scan and scan.time and time() - scan.time > ES.CommunityPrices.StaleSeconds()
+    and not (ES.CanLiveSearch and ES:CanLiveSearch()) then
+    return "old", ES.TimeAgo(scan.time)
   end
 end
 
@@ -1032,7 +1034,7 @@ function Ledger:PostPriceWarning()
   if state == "scanning" then
     return "|cffff9933" .. string.format(L["Escaneando la AH (%d%%): espera para anunciar al precio de ahora."], n) .. "|r"
   elseif state == "old" then
-    return "|cffff9933" .. string.format(L["Precios de hace %d h: pueden haber cambiado. Escanea antes de anunciar."], n) .. "|r"
+    return "|cffff9933" .. string.format(L["Precios de %s: pueden haber cambiado. Escanea antes de anunciar."], n) .. "|r"
   end
 end
 

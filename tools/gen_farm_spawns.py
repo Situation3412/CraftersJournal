@@ -114,12 +114,23 @@ def main():
             node_cache[obj_id] = bool(name) and (re.search(r"(Vein|Deposit)$", name) is not None or name in herbs)
         return node_cache[obj_id]
 
+    # Los nodos de hierba por su nombre: QuestieDB no dice de qué nodo sale alguna hierba
+    # (Blindweed, 8839, no trae objectDrops): sale del nodo que se llama igual (map-every-farm)
+    herb_nodes = {}
+    for obj_id in all_ids("Object"):
+        r = row("Object", obj_id)
+        name = text(r and field("Object", obj_id, OBJECT["name"], r))
+        if name in herbs:
+            herb_nodes.setdefault(name, []).append(obj_id)
+
     drops = {}  # objeto -> (criaturas, nodos)
     for item_id, r in goods:
         npcs = ids(field("Item", item_id, ITEM["npcDrops"], r))
         if len(npcs) > FARM_MAX_NPCS:
             npcs = []
         objs = [o for o in ids(field("Item", item_id, ITEM["objectDrops"], r)) if is_node(o)]
+        if not objs and classes.get(item_id, (0, 0))[1] == HERB_SUBCLASS:
+            objs = herb_nodes.get(text(field("Item", item_id, ITEM["name"], r)), [])
         if npcs or objs:
             drops[item_id] = (sorted(set(npcs)), sorted(set(objs)))
 

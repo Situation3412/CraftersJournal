@@ -1,5 +1,7 @@
 local _, ES = ...
 local L = ES.L
+-- Icono del botón del calendario de lotes (tools/gen_calendar_icon.py)
+ES.CALENDAR_ICON = "Interface\\AddOns\\CraftersJournal\\Media\\Earn\\Calendar"
 
 -- Página "Ganar dinero": qué fabricar hoy con las recetas que sabes (Earn.lua),
 -- el lote recomendado, lo que se vende al vendedor (aparte) y lo descartado
@@ -10,10 +12,13 @@ local MORE_IDEAS = 15 -- además del lote
 local MAX_AVOIDED = 8
 local MAX_LEARNABLE = 10
 -- Franja de cifras bajo la cabecera, la línea de estado y la lista
-local STRIP_GAP, STRIP_H, STATUS_GAP, LIST_GAP = 6, 52, 4, 8
--- Distancia de la cabecera a la lista, con la línea de estado de `statusH` píxeles
-local function ListGap(statusH)
-  return STRIP_GAP + STRIP_H + STATUS_GAP + math.max(12, math.ceil(tonumber(statusH) or 12)) + LIST_GAP
+-- La franja, en dos pisos (Bruno 16-12: «no cabe todo»): a la izquierda las dos cifras y
+-- debajo la línea de estado; a la derecha, uno encima de otro, «Invertir como mucho» y
+-- «Rentabilidad mínima», cada uno con su rótulo encima
+local STRIP_GAP, STRIP_H, STATUS_GAP, LIST_GAP = 6, 84, 6, 8
+-- Distancia de la cabecera a la lista (la línea de estado va dentro de la franja)
+local function ListGap()
+  return STRIP_GAP + STRIP_H + LIST_GAP
 end
 -- De dónde se aprende (los mismos textos que la ruta, ProfessionUI.lua)
 local LEARN_LABEL = ES.Localize({ trainer = "instructor", vendor = "receta del vendedor", scroll = "pergamino AH", favor = "Merchant's Favor",
@@ -53,6 +58,15 @@ local function IdeaTooltip(idea)
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
     GameTooltip:AddLine((ItemLabel(e.itemID, e.recipe.name)))
     GameTooltip:AddLine(ES:ProfLabel(idea.profKey) .. ES.SEP .. e.recipe.name, 0.8, 0.8, 0.8)
+    -- Azul o épica sabida que pide estación (Earn.KeepStation): qué estación
+    if ES.Planner.NeedsStation(e.recipe, e.id) then
+      local station = ES.Earn.StationName(e.recipe, e.id)
+      GameTooltip:AddLine(station and string.format(L["Pide la estación %s."], station) or L["Pide una estación de fabricación."], 1, 0.6, 0.2, true)
+      -- (de campamento: lo que cuesta una ya va en el lote, Earn.ChargeStation)
+      if (idea.stationCost or 0) > 0 then
+        GameTooltip:AddLine(string.format(L["Una cuesta %s: ya se cuenta en lo que inviertes."], ES.Money(idea.stationCost)), 0.8, 0.8, 0.8, true)
+      end
+    end
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine(e.qty > 1 and string.format(L["Materiales (1 fabricación = %s uds):"], ES.Num(e.qty)) or L["Materiales (1 fabricación):"], 1, 0.82, 0)
     for _, rg in ipairs(e.reagents or {}) do
@@ -68,15 +82,16 @@ local function IdeaTooltip(idea)
     end
     GameTooltip:AddDoubleLine(L["Coste por fabricación"], ES.Money(e.cost), unpack(W))
     if idea.sellWhere == "ah" then
-      GameTooltip:AddDoubleLine(L["La más barata en la AH"], ES.Money(e.ahMin), unpack(W))
-      ES.Market.AddFairToTooltip(e.fair)
+      -- Lo mínimo (Bruno): a cuánto se anuncia (el precio de 24 h), cuántas hay y lo que queda
+      GameTooltip:AddDoubleLine(L["Se vende en 24 h a"], ES.Money(idea.price or e.ahPrice or e.ahMin), unpack(W))
       GameTooltip:AddDoubleLine(L["A la venta ahora"], string.format(L["%d subastas, %d uds"], e.listings, e.quantity), unpack(W))
-      GameTooltip:AddDoubleLine(string.format(e.fair and e.fair.inflated and L["Te queda al precio de los últimos días (-%d%%, depósito)"]
-        or L["Te queda igualando a la más barata (-%d%%, depósito)"], e.cut * 100), Sale(e.ahNet), unpack(W))
+      GameTooltip:AddDoubleLine(string.format(L["Te queda (-%d%%, depósito)"], e.cut * 100),
+        Sale(idea.pricing and idea.pricing.low or e.ahNet), unpack(W))
     else
       GameTooltip:AddDoubleLine(L["Vendedor te paga"], Sale(e.vendor), unpack(W))
     end
-    GameTooltip:AddDoubleLine(L["Beneficio por fabricación"], GREEN .. "+" .. ES.Money(e.profit) .. "|r", unpack(W))
+    local unitProfit = idea.pricing and (idea.sellWhere == "ah" and idea.pricing.profit or e.vendor * (e.qty or 1) - e.cost) or e.profit
+    GameTooltip:AddDoubleLine(L["Beneficio por fabricación"], GREEN .. "+" .. ES.Money(unitProfit) .. "|r", unpack(W))
     if idea.crafts then
       GameTooltip:AddLine(" ")
       if idea.custom then
@@ -91,17 +106,6 @@ local function IdeaTooltip(idea)
       if idea.why2 then GameTooltip:AddLine(idea.why2, 0.6, 1, 0.6, true) end
       if idea.cdUnknown then
         GameTooltip:AddLine(L["No se sabe aún si su enfriamiento está listo: al abrir la profesión se comprueba (si no lo está, sale del lote)."], 1, 0.6, 0.2, true)
-      end
-      if idea.fewer then GameTooltip:AddLine(L["Menos de las que caben: con más, los materiales salen más caros y ya no compensa."], 1, 0.6, 0.2, true) end
-      if idea.limit == "margin" then
-        GameTooltip:AddLine(L["Hasta aquí: más allá, los materiales que quedan en la AH salen tan caros que la siguiente ya no compensa."], 0.8, 0.8, 0.8, true)
-      elseif idea.limit == "supply" then
-        GameTooltip:AddLine(L["Hasta aquí: no quedan más materiales a la venta en la AH."], 0.8, 0.8, 0.8, true)
-      elseif idea.limit == "max" then
-        GameTooltip:AddLine(string.format(L["Tope de %d fabricaciones: con más aún daría beneficio."], idea.crafts), 0.8, 0.8, 0.8, true)
-      elseif idea.limit == "time" then
-        GameTooltip:AddLine(string.format(L["Hasta aquí: unos %d min de fabricar. Más fabricaciones aún darían beneficio, pero no compensa el tiempo."],
-          math.floor(ES.Earn.VENDOR_TIME_BUDGET / 60)), 0.8, 0.8, 0.8, true)
       end
       -- Lo intermedio que fabricas tú (de lo que compras): hay que hacerlo antes. Si
       -- no, la lista de compra pedía Heavy Stone sin decir que es para hacer el Heavy
@@ -124,11 +128,6 @@ local function IdeaTooltip(idea)
         local bags = ES.Earn.FromBags(ES.Earn.Shopping({ idea }))
         if bags.value > 0 then
           GameTooltip:AddDoubleLine(L["  ya lo tienes"], ES.Money(bags.value), 0.6, 1, 0.6, 0.6, 1, 0.6)
-          for i, it in ipairs(bags.items) do
-            if i > 4 then break end
-            GameTooltip:AddDoubleLine(string.format("    %d× %s", it.n, (ItemLabel(it.itemID, "#" .. it.itemID))), ES.Money(it.value), 0.7, 0.7, 0.7, 0.7, 0.7, 0.7)
-          end
-          GameTooltip:AddDoubleLine(L["  pagas"], ES.Money(math.max(0, idea.invest - bags.value)), unpack(W))
         end
         GameTooltip:AddDoubleLine((idea.made or 0) > 0 and L["Beneficio de las que fabricas"] or L["Beneficio si se venden todas"],
           GREEN .. "+" .. ES.Money(idea.profit) .. "|r", unpack(W))
@@ -138,13 +137,9 @@ local function IdeaTooltip(idea)
             GREEN .. "+" .. ES.Money(idea.lotProfit - idea.profit) .. "|r", 0.6, 1, 0.6, 0.6, 1, 0.6)
           GameTooltip:AddDoubleLine(L["Beneficio del lote entero"], GREEN .. "+" .. ES.Money(idea.lotProfit) .. "|r", unpack(W))
         end
-        if bags.value > 0 then
-          GameTooltip:AddLine(L["Tus materiales cuentan a lo que valen en la AH: venderlos es la otra opción."], 0.6, 0.6, 0.6, true)
-        end
       end
-      if idea.sellWhere == "ah" then
-        GameTooltip:AddLine(string.format(e.fair and e.fair.inflated and L["Anúncialos a %s (el precio de los últimos días, algo por encima)."]
-          or L["Anúncialos a %s (1 cobre menos que la más barata)."], ES.Money(idea.price)), 0.8, 0.8, 0.8, true)
+      if idea.thin then
+        GameTooltip:AddLine(L["Margen fino: un pequeño undercut se come el beneficio."], 1, 0.6, 0.2, true)
       end
     end
     if idea.learnable then
@@ -157,18 +152,15 @@ local function IdeaTooltip(idea)
       if idea.payback then
         GameTooltip:AddLine(string.format(idea.cooldown and L["Tiene enfriamiento (una cada vez): lo que cuesta aprenderla se recupera en %d fabricaciones."]
           or L["Lo que cuesta aprenderla se recupera en %d fabricaciones."], idea.payback), 0.8, 0.8, 0.8, true)
-      elseif idea.cooldown then
-        GameTooltip:AddLine(L["Tiene enfriamiento: se puede fabricar una cada vez."], 0.8, 0.8, 0.8, true)
-      end
+      end -- (sin eso, el enfriamiento lo dice el reloj de la fila: AlertTag)
     end
-    if idea.sellWhere == "ah" then ES.Market.AddToTooltip(e.itemID, e.ahPrice or e.ahMin) end
-    if idea.shopping then
-      GameTooltip:AddLine(" ")
-      GameTooltip:AddLine(L["Cada línea del vendedor se calcula por separado: si dos usan los mismos materiales, haz una."], 0.6, 0.6, 0.6, true)
+    -- Del mercado, solo el veredicto (las señales, en la pestaña de la AH)
+    if idea.sellWhere == "ah" and idea.verdict then
+      GameTooltip:AddDoubleLine(L["Mercado"], ES.Market.LABELS[idea.verdict], 1, 0.82, 0, 1, 1, 1)
     end
     if not idea.learnable and (idea.crafts or 0) > 0 then
       GameTooltip:AddLine(" ")
-      GameTooltip:AddLine(string.format(L["Clic: abrir la receta y fabricar %d (con la profesión cerrada, el primer clic la abre)."], idea.crafts), 0.5, 0.8, 1, true)
+      GameTooltip:AddLine(string.format(L["Clic: fabricar %d."], idea.crafts), 0.5, 0.8, 1, true)
     end
     if idea.shopping then
       GameTooltip:AddLine(L["Clic derecho: añadir sus materiales a la lista de compra."], 0.5, 0.8, 1, true)
@@ -176,6 +168,7 @@ local function IdeaTooltip(idea)
     GameTooltip:Show()
   end
 end
+ES.EarnIdeaTooltip = IdeaTooltip -- (pruebas)
 
 ES.UI.EarnTooltip = IdeaTooltip -- (también la ventana junto a la profesión, CraftWindowUI.lua)
 
@@ -205,21 +198,37 @@ local function CraftsTitle(e, crafts, name)
   return title
 end
 
+-- Aviso pegado al objeto (openspec earn-hold-up-and-hierarchy, D5): como mucho uno, tras
+-- el nombre. «inflado» en gris si el precio de ahora en la AH está muy por encima del
+-- habitual (Market:FairPrice) o un reloj si la receta tiene enfriamiento; inflado manda
+local CLOCK = "|TInterface\\Icons\\INV_Misc_PocketWatch_01:12:12:0:0:64:64:5:59:5:59|t"
+local function AlertTag(inflated, cooldown)
+  if inflated then return " " .. GREY .. L["inflado"] .. "|r" end
+  if cooldown then return " " .. CLOCK end
+  return ""
+end
+ES.UI.EarnAlertTag = AlertTag -- (pruebas)
+local function IdeaAlert(idea)
+  local fair = idea.e and idea.e.fair
+  return AlertTag(idea.sellWhere == "ah" and fair and fair.inflated, idea.cooldown)
+end
+
 local function IdeaLineBase(idea, dim)
   local e = idea.e
   local name, texture = ItemLabel(e.itemID, e.recipe.name)
+  -- (en la AH, al precio con el que se cuenta: el de 24 h)
   local where = idea.sellWhere == "ah"
-    and (string.format(L["AH %s/u (%d a la venta) · %s"], ES.Money(e.ahPrice or e.ahMin), e.quantity, ES.Market.LABELS[idea.verdict])
-      .. (e.fair and e.fair.inflated and (ORANGE .. L[" · ahora inflado"] .. "|r") or ""))
+    and (string.format(L["AH %s/u"], ES.Money(idea.price or e.ahPrice or e.ahMin)) .. ES.SEP .. ES.Market.LABELS[idea.verdict]
+      .. (idea.thin and (ORANGE .. L[" · margen fino"] .. "|r") or ""))
     or string.format(L["vendedor %s/u"], ES.Money(e.vendor))
   local sub = string.format(L["%s · coste %s/u · %s"], ES:ProfLabel(idea.profKey), ES.Money(PerUnit(e, e.cost)), where)
   if dim then
-    return { icon = texture or 134400, title = GREY .. (name or e.recipe.name) .. "|r", sub = sub,
+    return { icon = texture or 134400, title = GREY .. (name or e.recipe.name) .. "|r" .. IdeaAlert(idea), sub = sub,
       value = GREY .. "+" .. ES.Money(PerUnit(e, e.profit)) .. "/u|r", item = e.itemID, tooltip = IdeaTooltip(idea) }
   end
   if idea.crafts == 0 then
     -- Ya tienes las que tocan: no hay que fabricar, solo anunciarlas
-    return { icon = texture or 134400, title = string.format(L["Ya tienes %d× %s"], idea.have, name or e.recipe.name),
+    return { icon = texture or 134400, title = string.format(L["Ya tienes %d× %s"], idea.have, name or e.recipe.name) .. IdeaAlert(idea),
       sub = sub, value = GREEN .. L["anúncialas"] .. "|r", item = e.itemID, tooltip = IdeaTooltip(idea) }
   end
   -- Clic: abre la receta en la ventana de la profesión y fabrica las que tocan, como
@@ -242,7 +251,8 @@ local function IdeaLineBase(idea, dim)
   -- encima de lo recomendado, se dice en naranja
   local onStep
   if idea.cooldown then
-    sub = sub .. (idea.cdUnknown and (ORANGE .. L[" · enfriamiento: ¿listo?"] .. "|r") or (GREEN .. L[" · enfriamiento listo"] .. "|r"))
+    -- (lista: lo dice el reloj del nombre, AlertTag; sin saber aún, se avisa)
+    if idea.cdUnknown then sub = sub .. ORANGE .. L[" · enfriamiento: ¿listo?"] .. "|r" end
   elseif idea.inBatch and idea.sellWhere == "ah" then
     onStep = function(delta)
       ES.Earn.StepQuantity(idea, delta)
@@ -252,12 +262,22 @@ local function IdeaLineBase(idea, dim)
       sub = sub .. ORANGE .. string.format(L[" · más de lo recomendado (%d)"], idea.recommended) .. "|r"
     end
   end
+  -- «Más opciones con beneficio»: el + la mete en el lote con una fabricación más (se
+  -- queda como elegida por ti hasta el siguiente escaneo). Sin botón nuevo (Bruno 15-12);
+  -- el −, nada: aún no está en el lote
+  if not onStep and not idea.cooldown and not idea.inBatch and idea.sellWhere == "ah" and idea.ctx then
+    onStep = function(delta)
+      if delta <= 0 then return end
+      ES.Earn.StepQuantity(idea, delta)
+      if ES.RenderEarn then ES:RenderEarn() end
+    end
+  end
   -- El beneficio, el del lote entero (no baja al fabricar); lo que ya tienes, como progreso
   if (idea.made or 0) > 0 then
     local q = math.max(1, e.qty or 1)
     sub = sub .. GREEN .. string.format(L[" · tienes %d/%d"], idea.made * q, (idea.made + idea.crafts) * q) .. "|r"
   end
-  return { icon = texture or 134400, title = CraftsTitle(e, idea.crafts, name or e.recipe.name), sub = sub,
+  return { icon = texture or 134400, title = CraftsTitle(e, idea.crafts, name or e.recipe.name) .. IdeaAlert(idea), sub = sub,
     value = ES.UI.Signed(-(idea.lotProfit or idea.profit)), item = e.itemID, tooltip = IdeaTooltip(idea), onClick = onClick,
     onRightClick = onRightClick, onStep = onStep }
 end
@@ -286,7 +306,7 @@ local function BatchLine(line)
   local title = string.format("%d× %s", line.crafts, name)
   if qty > 1 then title = title .. GREY .. string.format(L[" (%d uds)"], line.crafts * qty) .. "|r" end
   return {
-    icon = texture or 134400, title = finished and (GREY .. title .. "|r") or title, sub = sub,
+    icon = texture or 134400, title = (finished and (GREY .. title .. "|r") or title) .. AlertTag(line.inflated, line.cooldown), sub = sub,
     value = ES.UI.Signed(-(tonumber(line.profit) or 0)), item = line.itemID,
     batchLine = line, progress = progress, -- (pruebas)
     onClick = left > 0 and function() ES:CraftRecipe(line.recipeID, left) end or nil,
@@ -328,139 +348,18 @@ function ES:CreateEarnPage(page)
   name:SetTextColor(0.96, 0.79, 0.25)
   page.subtitle = Label(head, "", "GameFontHighlightSmall")
   page.subtitle:SetPoint("TOPLEFT", name, "BOTTOMLEFT", 0, -3)
-  page.subtitle:SetPoint("RIGHT", -500, 0) -- (lo de la derecha: calendario, asistente, lote, mínimo y Oro / %)
+  page.subtitle:SetPoint("RIGHT", -400, 0) -- (lo de la derecha: calendario, asistente y lote)
   page.subtitle:SetJustifyH("LEFT")
 
-  -- Deslizador por escalones con el valor encima (también con la rueda). o = {
-  -- steps() -> escalones, current() -> escalón, set(i) -> cambió?, text(v) -> etiqueta,
-  -- title(), help() }. Los escalones pueden cambiar (el mínimo en oro o en %): Sync
-  local function StepSlider(parent, o)
-    local box = CreateFrame("Frame", nil, parent)
-    box:SetSize(170, 38)
-    box.label = Label(box, "", "GameFontHighlightSmall")
-    box.label:SetPoint("TOP", 0, 0)
-    local slider = CreateFrame("Slider", nil, box, "BackdropTemplate")
-    slider:SetSize(160, 16)
-    slider:SetPoint("BOTTOM", 0, 2)
-    slider:SetOrientation("HORIZONTAL")
-    slider:SetBackdrop({
-      bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
-      edgeFile = "Interface\\Buttons\\UI-SliderBar-Border", edgeSize = 8,
-      insets = { left = 3, right = 3, top = 6, bottom = 6 },
-    })
-    slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
-    slider:SetMinMaxValues(1, #o.steps())
-    slider:SetValueStep(1)
-    if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
-    slider:EnableMouseWheel(true)
-    -- (se recalcula al soltar o tras un momento quieto: arrastrar no recalcula en cada paso)
-    local pending, wanted
-    local function Apply()
-      pending = nil
-      if o.set(wanted) then ES:RenderEarn() end
-    end
-    slider:SetScript("OnValueChanged", function(self, value)
-      if page.syncing then return end
-      local steps = o.steps()
-      wanted = math.max(1, math.min(#steps, math.floor(value + 0.5)))
-      box.label:SetText(o.text(steps[wanted]))
-      if not pending then
-        pending = true
-        C_Timer.After(0.25, Apply)
-      end
-    end)
-    slider:SetScript("OnMouseWheel", function(self, delta)
-      -- (del valor guardado, salvo uno movido que aún no se aplicó: el de antes de
-      -- cambiar entre oro y % es de otros escalones)
-      self:SetValue(math.max(1, math.min(#o.steps(), (pending and wanted or o.current()) + (delta > 0 and 1 or -1))))
-    end)
-    slider:SetScript("OnEnter", function(self)
-      GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-      GameTooltip:AddLine(o.title(), 1, 0.82, 0)
-      GameTooltip:AddLine(o.help(), 1, 1, 1, true)
-      GameTooltip:AddLine(L["Arrastra o usa la rueda del ratón."], 0.6, 0.6, 0.6)
-      GameTooltip:Show()
-    end)
-    slider:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    -- Pintar el valor guardado (sin que cuente como moverlo)
-    function box.Sync()
-      local steps = o.steps()
-      box.label:SetText(o.text(steps[o.current()]))
-      page.syncing = true
-      slider:SetMinMaxValues(1, #steps)
-      slider:SetValue(o.current())
-      page.syncing = nil
-    end
-    box.slider = slider
-    return box
-  end
-
-  -- Mínimo de cada línea: en oro (Earn.MIN_LINE_STEPS) o en porcentaje de lo que
-  -- inviertes (Earn.MIN_PCT_STEPS), según el botón g / %
-  local Earn = ES.Earn
-  local function Pct() return Earn.MinMode() == "pct" end
-  local minBox = StepSlider(head, {
-    steps = function() return Pct() and Earn.MIN_PCT_STEPS or Earn.MIN_LINE_STEPS end,
-    current = function() return Pct() and Earn.MinPctStep() or Earn.MinLineStep() end,
-    set = function(i) if Pct() then return Earn.SetMinPctStep(i) end return Earn.SetMinLineStep(i) end,
-    -- (en %, v es el porcentaje, y el mínimo en oro sigue valiendo: "Mínimo: 10% · 10s")
-    text = function(v)
-      local parts = {}
-      if Pct() then
-        if v > 0 then parts[1] = v .. "%" end
-        v = Earn.MinLineProfit()
-      end
-      if v > 0 then parts[#parts + 1] = ES.Money(v) end
-      return #parts > 0 and string.format(L["Mínimo: %s"], table.concat(parts, " · ")) or L["Sin mínimo"]
-    end,
-    title = function() return Pct() and L["Rentabilidad mínima"] or L["Beneficio mínimo"] end,
-    help = function()
-      return Pct() and L["No se proponen recetas que dejen menos de este porcentaje sobre lo que inviertes en sus materiales (con un 10%, 10s por cada 1g invertido, 50s por cada 5g), ni menos que el mínimo en oro (el del modo Oro)."]
-        or L["No se proponen recetas que, con todas las fabricaciones que tocan, dejen menos que esto (tampoco materiales para vender que valgan menos)."]
-    end,
-  })
-  page.minBox, page.minLabel, page.minSlider = minBox, minBox.label, minBox.slider
-
-  -- Botón Oro / %: el mínimo en oro o en porcentaje (dice el que está puesto). A la
-  -- derecha del deslizador, no encima: el texto ("Mínimo: 10% · 2g 50s" es largo)
-  -- tiene todo el ancho
-  local modeButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
-  -- (ancho para "Oro" en todos los idiomas: "Золото" es el más largo)
-  modeButton:SetSize(54, 22)
-  modeButton:SetPoint("RIGHT", -12, 0)
-  minBox:SetPoint("RIGHT", modeButton, "LEFT", -8, 0)
-  minBox.label:ClearAllPoints()
-  minBox.label:SetPoint("TOPLEFT", 0, 0)
-  minBox.label:SetPoint("TOPRIGHT", 0, 0)
-  minBox.label:SetWordWrap(false)
-  local function ModeTooltip(self)
-    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-    GameTooltip:AddLine(L["Mínimo en oro o en %"], 1, 0.82, 0)
-    GameTooltip:AddLine(Pct() and L["Ahora: un porcentaje de lo que inviertes en cada línea, y además el mínimo en oro."]
-      or L["Ahora: oro por línea."], 1, 1, 1, true)
-    GameTooltip:AddLine(Pct() and L["Clic: solo el mínimo en oro."] or L["Clic: añadir un mínimo en porcentaje."], 0.6, 0.6, 0.6)
-    GameTooltip:Show()
-  end
-  modeButton:SetScript("OnClick", function(self)
-    Earn.SetMinMode(Pct() and "flat" or "pct")
-    ES:RenderEarn()
-    ModeTooltip(self) -- (el ratón está encima: el texto, del modo nuevo)
-  end)
-  modeButton:SetScript("OnEnter", ModeTooltip)
-  modeButton:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  local syncSlider = minBox.Sync
-  function minBox.Sync()
-    modeButton:SetText(Pct() and "%" or L["Oro"])
-    syncSlider()
-  end
-  page.minMode = modeButton
+  -- (el mínimo de beneficio ya no va aquí: un solo ajuste en Opciones, «Rentabilidad
+  -- mínima de cada receta»; en la cabecera solo «Inviertes», Bruno 16-12)
 
   -- Empezar el lote de hoy (como «Empezar ruta») o dejar el empezado (openspec
   -- start-money-batch). Empezado, su lista está en la Lista de compra (viva: lo que falta
   -- para las fabricaciones que quedan) y el asistente lo sigue
   local addButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
   addButton:SetSize(170, 24)
-  addButton:SetPoint("RIGHT", minBox, "LEFT", -6, 0)
+  addButton:SetPoint("RIGHT", -12, 0)
   addButton:SetText(L["Empezar lote"])
   addButton:SetScript("OnClick", function()
     if ES.Earn.ActiveBatch() then ES.Earn.StopBatch() else ES.Earn.StartBatch() end
@@ -505,26 +404,29 @@ function ES:CreateEarnPage(page)
 
   -- Calendario de los lotes terminados (Earn.BatchDay): otro apartado de Ganar dinero, en
   -- lugar de la lista. Clic otra vez para volver
-  local calButton = CreateFrame("Button", nil, head, "UIPanelButtonTemplate")
-  calButton:SetSize(28, 24)
+  local calButton = CreateFrame("Button", nil, head)
+  calButton:SetSize(26, 26)
   calButton:SetPoint("RIGHT", addButton, "LEFT", -40, 0)
-  -- (un calendario de hoja, dibujado: hoja blanca, franja roja arriba y el día de hoy; con
-  -- el lote de hoy terminado, un ✓ verde en la esquina)
-  calButton.page = calButton:CreateTexture(nil, "ARTWORK")
-  calButton.page:SetPoint("TOPLEFT", 6, -4)
-  calButton.page:SetPoint("BOTTOMRIGHT", -6, 4)
-  calButton.page:SetColorTexture(0.92, 0.9, 0.84, 1)
-  calButton.band = calButton:CreateTexture(nil, "OVERLAY")
-  calButton.band:SetPoint("TOPLEFT", calButton.page, "TOPLEFT", 0, 0)
-  calButton.band:SetPoint("TOPRIGHT", calButton.page, "TOPRIGHT", 0, 0)
-  calButton.band:SetHeight(5)
-  calButton.band:SetColorTexture(0.75, 0.12, 0.1, 1)
-  calButton.day = calButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  calButton.day:SetPoint("CENTER", calButton.page, "CENTER", 0, -2)
-  calButton.day:SetTextColor(0.15, 0.12, 0.1)
+  -- (un icono de hoja de calendario, Media/Earn/Calendar.tga: franja roja con anillas y
+  -- la hoja crema, con el día de hoy grande y oscuro en la parte blanca; con el lote de
+  -- hoy terminado, un ✓ verde en la esquina)
+  calButton.icon = calButton:CreateTexture(nil, "ARTWORK")
+  calButton.icon:SetAllPoints()
+  calButton.icon:SetTexture(ES.CALENDAR_ICON)
+  calButton.glow = calButton:CreateTexture(nil, "HIGHLIGHT")
+  calButton.glow:SetAllPoints()
+  calButton.glow:SetTexture(ES.CALENDAR_ICON)
+  calButton.glow:SetBlendMode("ADD")
+  calButton.glow:SetAlpha(0.3)
+  calButton.day = calButton:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  calButton.day:SetPoint("CENTER", calButton, "CENTER", 0, -4)
+  calButton.day:SetTextColor(0.12, 0.08, 0.05)
+  calButton.day:SetShadowOffset(0, 0)
+  calButton:SetScript("OnMouseDown", function(self) self.icon:SetPoint("TOPLEFT", 1, -1); self.icon:SetPoint("BOTTOMRIGHT", 1, -1) end)
+  calButton:SetScript("OnMouseUp", function(self) self.icon:SetAllPoints() end)
   calButton.done = calButton:CreateTexture(nil, "OVERLAY", nil, 7)
   calButton.done:SetSize(14, 14)
-  calButton.done:SetPoint("BOTTOMRIGHT", calButton, "BOTTOMRIGHT", 4, -4)
+  calButton.done:SetPoint("BOTTOMRIGHT", calButton, "BOTTOMRIGHT", 5, -4)
   calButton.done:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
   calButton.done:Hide()
   calButton:SetScript("OnClick", function()
@@ -548,58 +450,216 @@ function ES:CreateEarnPage(page)
   strip:SetPoint("TOPRIGHT", head, "BOTTOMRIGHT", -4, -STRIP_GAP)
   strip:SetHeight(STRIP_H)
   page.stats = {}
-  -- Columnas: la de lo que inviertes es la más ancha (lleva debajo "ya tienes · pagas",
-  -- con dos cantidades en monedas)
-  local STATS = {
-    { key = "invest", label = L["Inviertes en materiales"], x = 6,   w = 290 },
-    { key = "profit", label = L["Beneficio si se vende todo"], x = 306, w = 230 },
-    { key = "count",  label = L["Recetas en el lote"], x = 546, w = 200 },
-  }
-  for _, s in ipairs(STATS) do
-    local label = Label(strip, s.label, "GameFontDisableSmall")
-    label:SetPoint("TOPLEFT", s.x, -2)
-    label:SetWidth(s.w)
-    label:SetJustifyH("LEFT")
-    label:SetWordWrap(false)
-    local value = Label(strip, "", "GameFontHighlightLarge")
-    value:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -4)
-    page.stats[s.key] = value
-  end
-  -- Debajo de lo que inviertes: lo que ya llevas y lo que pagas (Earn.FromBags). Con el
-  -- ratón, qué materiales son
-  page.investBags = Label(strip, "", "GameFontDisableSmall")
-  page.investBags:SetPoint("TOPLEFT", page.stats.invest, "BOTTOMLEFT", 0, -3)
-  page.investBags:SetWidth(STATS[1].w - 8) -- (su columna: no se mete en la de Beneficio)
-  page.investBags:SetJustifyH("LEFT")
-  page.investBags:SetWordWrap(false)
+  -- Las dos cifras (Bruno 15-12: «no se ve claro cuánto inviertes» y «mucho texto»): lo
+  -- que inviertes en grande y blanco y, a su derecha, el beneficio en grande y verde (en
+  -- ese orden, Bruno 15-12). Nada más: lo que ya llevas, lo que pagas, lo que vuelve y las
+  -- fabricaciones, con el ratón
+  page.investLabel = Label(strip, L["Inviertes"], "GameFontDisableSmall")
+  page.investLabel:SetPoint("TOPLEFT", 6, -2)
+  page.investLabel:SetJustifyH("LEFT")
+  page.investLabel:SetWordWrap(false)
+  page.stats.invest = Label(strip, "", "GameFontNormalHuge")
+  page.stats.invest:SetPoint("TOPLEFT", page.investLabel, "BOTTOMLEFT", 0, -4)
+  page.stats.invest:SetTextColor(1, 1, 1)
+  page.stats.invest:SetJustifyH("LEFT")
+  page.stats.invest:SetWordWrap(false)
+  page.stats.profit = Label(strip, "", "GameFontNormalHuge")
+  page.stats.profit:SetPoint("BOTTOMLEFT", page.stats.invest, "BOTTOMRIGHT", 36, 0)
+  page.stats.profit:SetWordWrap(false)
+  local profitLabel = Label(strip, L["Beneficio si se vende todo"], "GameFontDisableSmall")
+  profitLabel:SetPoint("BOTTOMLEFT", page.stats.profit, "TOPLEFT", 0, 4)
+  profitLabel:SetJustifyH("LEFT")
+  profitLabel:SetWordWrap(false)
+  page.profitLabel = profitLabel
+  -- (el desglose, con el ratón sobre la cifra)
   page.investHover = CreateFrame("Frame", nil, strip)
   page.investHover:SetPoint("TOPLEFT", page.stats.invest, "TOPLEFT", 0, 0)
-  page.investHover:SetPoint("BOTTOMLEFT", page.investBags, "BOTTOMLEFT", 0, 0)
-  page.investHover:SetWidth(STATS[1].w - 8)
+  page.investHover:SetPoint("BOTTOMRIGHT", page.stats.invest, "BOTTOMRIGHT", 0, 0)
   page.investHover:EnableMouse(true)
   page.investHover:SetScript("OnEnter", function(self)
-    local bags = page.bags
-    if not (bags and bags.value > 0) then return end
+    local info = page.investInfo
+    if not info then return end
+    local W = { 1, 1, 1, 1, 1, 1 }
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
-    GameTooltip:AddLine(L["Ya tienes parte de los materiales"], 1, 0.82, 0)
-    for i, it in ipairs(bags.items) do
-      if i > 10 then break end
-      GameTooltip:AddDoubleLine(string.format("%d× %s", it.n, (ItemLabel(it.itemID, "#" .. it.itemID))), ES.Money(it.value), 1, 1, 1, 1, 1, 1)
+    GameTooltip:AddDoubleLine(L["Inviertes"], ES.Money(info.invest), 1, 0.82, 0, 1, 1, 1)
+    local bags = info.bags
+    if bags and bags.value > 0 then
+      GameTooltip:AddDoubleLine(L["En tus bolsas"], ES.Money(bags.value), unpack(W))
+      GameTooltip:AddDoubleLine(L["Pagas"], ES.Money(math.max(0, info.invest - bags.value)), unpack(W))
     end
-    GameTooltip:AddLine(" ")
-    GameTooltip:AddLine(L["No los pagas, pero el beneficio los cuenta a lo que valen en la AH: venderlos es la otra opción. Contarlos gratis haría parecer rentable gastar materiales caros en cosas que valen menos."], 0.8, 0.8, 0.8, true)
+    GameTooltip:AddDoubleLine(L["Vuelve al venderlo todo"], ES.Money(math.max(0, info.back)), unpack(W))
+    GameTooltip:AddDoubleLine(L["Fabricaciones"], tostring(info.crafts), unpack(W))
+    if bags and bags.value > 0 then
+      GameTooltip:AddLine(" ")
+      GameTooltip:AddLine(L["Ya tienes parte de los materiales"], 1, 0.82, 0)
+      for i, it in ipairs(bags.items) do
+        if i > 10 then break end
+        GameTooltip:AddDoubleLine(string.format("%d× %s", it.n, (ItemLabel(it.itemID, "#" .. it.itemID))), ES.Money(it.value), 1, 1, 1, 1, 1, 1)
+      end
+      GameTooltip:AddLine(L["No los pagas, pero el beneficio los cuenta a lo que valen en la AH: venderlos es la otra opción. Contarlos gratis haría parecer rentable gastar materiales caros en cosas que valen menos."], 0.8, 0.8, 0.8, true)
+    end
     GameTooltip:Show()
   end)
   page.investHover:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  page.status = Label(page, "", "GameFontHighlightSmall")
-  page.status:SetPoint("TOPLEFT", strip, "BOTTOMLEFT", 2, -STATUS_GAP)
-  page.status:SetPoint("RIGHT", strip, "RIGHT", -4, 0)
+  -- Tope de lo que inviertes (Bruno 16-12: «la caja tiene que ser intuitiva y bonita»):
+  -- a la derecha de la franja, «Invertir como mucho» y debajo la caja en oro (con su
+  -- moneda) y unos valores de un clic (50 · 100 · 250 · 500 · Sin tope). Escribir y
+  -- Intro, o salir de la caja, lo guarda; Esc deja el que había (Earn.SetBudget)
+  local cap = CreateFrame("Frame", nil, strip)
+  cap:SetSize(362, 38)
+  cap:SetPoint("TOPRIGHT", strip, "TOPRIGHT", -8, -2)
+  cap.title = Label(cap, L["Invertir como mucho"], "GameFontDisableSmall")
+  cap.title:SetPoint("TOPLEFT", 0, 0)
+  local box = CreateFrame("EditBox", nil, cap, "InputBoxTemplate")
+  box:SetSize(72, 22)
+  box:SetPoint("TOPLEFT", cap.title, "BOTTOMLEFT", 6, -4)
+  box:SetAutoFocus(false)
+  box:SetNumeric(true)
+  box:SetMaxLetters(6)
+  -- (centrada y con aire: Bruno 16-12, los dígitos y el cursor iban pegados al borde)
+  box:SetJustifyH("CENTER")
+  box:SetTextInsets(6, 6, 0, 0)
+  box.coin = cap:CreateTexture(nil, "ARTWORK")
+  box.coin:SetSize(13, 13)
+  box.coin:SetPoint("LEFT", box, "RIGHT", 6, 0)
+  box.coin:SetTexture("Interface\\MoneyFrame\\UI-GoldIcon")
+  box.empty = Label(box, L["sin tope"], "GameFontDisableSmall")
+  box.empty:SetPoint("CENTER", box, "CENTER", -3, 0)
+  local G = 10000
+  -- Los de un clic, según el oro que llevas (Bruno 16-12: «¿la gente que quiere hacer
+  -- silvers no puede?»): con menos de 100g, 1 · 5 · 10 · 25; si no, 50 · 100 · 250 · 500
+  local function Quick(list)
+    local t = {}
+    for _, g in ipairs(list) do t[#t + 1] = { value = g * G, text = tostring(g) } end
+    t[#t + 1] = { value = "none", text = "Sin tope", width = 76 }
+    return t
+  end
+  local function Apply(copper)
+    if copper == ES.Earn.Budget() then box.Sync() return end
+    ES.Earn.SetBudget(copper)
+    ES:RenderEarn()
+  end
+  local function OnQuick(v)
+    box:ClearFocus()
+    Apply(v ~= "none" and v or nil)
+  end
+  cap.quickRich = ES.UI.Segmented(cap, Quick({ 50, 100, 250, 500 }), OnQuick, 44, 20)
+  cap.quickPoor = ES.UI.Segmented(cap, Quick({ 1, 5, 10, 25 }), OnQuick, 44, 20)
+  cap.quickRich:SetPoint("LEFT", box.coin, "RIGHT", 10, 0)
+  cap.quickPoor:SetPoint("LEFT", box.coin, "RIGHT", 10, 0)
+  cap.quick = cap.quickRich
+  local function BudgetText()
+    local b = ES.Earn.Budget()
+    return b and tostring(math.floor(b / G)) or ""
+  end
+  function box.Sync()
+    local b = ES.Earn.Budget()
+    local poor = (GetMoney and GetMoney() or 0) < ES.Earn.POOR_GOLD
+    cap.quick = poor and cap.quickPoor or cap.quickRich
+    cap.quickPoor:SetShown(poor)
+    cap.quickRich:SetShown(not poor)
+    cap.quick:SetValue(b or "none") -- (un valor escrito a mano: ninguno marcado)
+    if box:HasFocus() then return end
+    box:SetText(BudgetText())
+    box.empty:SetShown(box:GetText() == "")
+  end
+  box:SetScript("OnEditFocusGained", function(self) self.empty:Hide() self:HighlightText() end)
+  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  box:SetScript("OnEscapePressed", function(self)
+    self:SetText(BudgetText())
+    self:ClearFocus()
+  end)
+  box:SetScript("OnEditFocusLost", function(self)
+    local g = tonumber(self:GetText())
+    Apply(g and g > 0 and g * G or nil)
+    box.Sync()
+  end)
+  local function CapTip(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine(L["Invertir como mucho"], 1, 0.82, 0)
+    GameTooltip:AddLine(L["El lote se llena primero con lo que más deja por cada oro que inviertes. Vacía: sin tope."], 1, 1, 1, true)
+    GameTooltip:Show()
+  end
+  box:SetScript("OnEnter", CapTip)
+  box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  box.cap = cap
+  page.budgetBox, page.budgetCap = box, cap
+  -- Rentabilidad mínima (Bruno 16-12: «tiene sentido poner otra vez el slider del
+  -- porcentaje»): debajo del tope, con el mismo aspecto que «Invertir como mucho»:
+  -- rótulo pequeño arriba y debajo el deslizador con el valor a su derecha. Un
+  -- solo ajuste en % (Earn.MIN_PCT_STEPS); el de 10s (o 1s con tope pequeño) sigue debajo
+  local Earn = ES.Earn
+  local minBox = CreateFrame("Frame", nil, strip)
+  minBox:SetSize(362, 34)
+  minBox:SetPoint("TOPLEFT", cap, "BOTTOMLEFT", 0, -8)
+  minBox.title = Label(minBox, L["Rentabilidad mínima"], "GameFontDisableSmall")
+  minBox.title:SetPoint("TOPLEFT", 0, 0)
+  local slider = CreateFrame("Slider", nil, minBox, "BackdropTemplate")
+  slider:SetSize(200, 16)
+  slider:SetPoint("TOPLEFT", minBox.title, "BOTTOMLEFT", 2, -5)
+  slider:SetOrientation("HORIZONTAL")
+  slider:SetBackdrop({
+    bgFile = "Interface\\Buttons\\UI-SliderBar-Background",
+    edgeFile = "Interface\\Buttons\\UI-SliderBar-Border", edgeSize = 8,
+    insets = { left = 3, right = 3, top = 6, bottom = 6 },
+  })
+  slider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+  slider:SetMinMaxValues(1, #Earn.MIN_PCT_STEPS)
+  slider:SetValueStep(1)
+  if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
+  slider:EnableMouseWheel(true)
+  minBox.value = Label(minBox, "", "GameFontHighlight")
+  minBox.value:SetPoint("LEFT", slider, "RIGHT", 10, 0)
+  local function PctText(i) return Earn.MIN_PCT_STEPS[i] .. "%" end
+  -- (se recalcula al soltar o tras un momento quieto, no en cada paso del arrastre)
+  local pending, wanted
+  local function ApplyMin()
+    pending = nil
+    local changed = Earn.SetMinPctStep(wanted)
+    if ES.db.earnMinMode ~= "pct" then ES.db.earnMinMode = "pct" changed = true Earn:Clear() end
+    if changed then ES:RenderEarn() end
+  end
+  slider:SetScript("OnValueChanged", function(self, v)
+    if minBox.syncing then return end
+    wanted = math.max(1, math.min(#Earn.MIN_PCT_STEPS, math.floor(v + 0.5)))
+    minBox.value:SetText(PctText(wanted))
+    if not pending then
+      pending = true
+      C_Timer.After(0.25, ApplyMin)
+    end
+  end)
+  slider:SetScript("OnMouseWheel", function(self, delta)
+    self:SetValue(math.max(1, math.min(#Earn.MIN_PCT_STEPS, (pending and wanted or Earn.MinPctStep()) + (delta > 0 and 1 or -1))))
+  end)
+  slider:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:AddLine(L["Rentabilidad mínima"], 1, 0.82, 0)
+    GameTooltip:AddLine(L["No se proponen recetas que dejen menos de este porcentaje sobre lo que inviertes en sus materiales (con un 10%, 10s por cada 1g), ni que dejen menos de 10s."], 1, 1, 1, true)
+    GameTooltip:AddLine(L["Arrastra o usa la rueda del ratón."], 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+  end)
+  slider:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  function minBox.Sync()
+    local i = Earn.MinPctStep()
+    minBox.value:SetText(PctText(i))
+    minBox.syncing = true
+    slider:SetValue(i)
+    minBox.syncing = nil
+  end
+  minBox.slider = slider
+  page.minBox, page.minSlider = minBox, slider
+
+  -- (en pequeño y gris: lo que manda es la cifra grande; los avisos siguen en naranja)
+  -- (debajo de las cifras, sin pisar los ajustes de la derecha)
+  page.status = Label(strip, "", "GameFontDisableSmall")
+  page.status:SetPoint("TOPLEFT", page.stats.invest, "BOTTOMLEFT", 0, -STATUS_GAP)
+  page.status:SetPoint("RIGHT", cap, "LEFT", -16, 0)
   page.status:SetJustifyH("LEFT")
   page.status:SetJustifyV("TOP")
   page.status:SetWordWrap(true) -- (larga, con el mínimo: en dos líneas, no cortada)
   if page.status.SetMaxLines then page.status:SetMaxLines(2) end
 
-  local list = ES.UI.ListPanel(page, head, ListGap(12))
+  local list = ES.UI.ListPanel(page, head, ListGap())
   page.head, page.list = head, list
   local scroll = ES.UI.WheelScroll(list)
   scroll:SetPoint("TOPLEFT", 8, -8)
@@ -797,6 +857,124 @@ function ES:RenderEarnCalendar(page)
   cal:Show()
 end
 
+---------------------------------------------------------------------------
+-- Barra por fila (openspec earn-hold-up-and-hierarchy, D4): en cada fila del lote, una
+-- barra fina abajo cuya longitud es la parte del beneficio del lote que aporta. Sin
+-- texto. Se dibuja aquí, tras RenderLines (StyleRow es de todas las listas)
+---------------------------------------------------------------------------
+local BAR_LEFT, BAR_RIGHT, BAR_H = 46, 170, 2 -- (desde el texto hasta antes de la cifra)
+
+-- Aire en las filas con barra (captura de Bruno del 13/12/2026: la barra pegada a la
+-- segunda línea y la fila siguiente enseguida). Solo estas filas: StyleRow y el alto de
+-- las demás listas no cambian. 6 px más altas (icono centrado), la línea de abajo sube
+-- 3 px y la barra queda a 4 px de ella, 1 px por encima del margen del recuadro
+local BAR_ROW_EXTRA, BAR_SUB_LIFT, BAR_GAP, ROW_INSET, ICON_H = 6, 3, 4, 2, 30
+local BAR_ROW_H = ES.UI.ROW_HEIGHT + BAR_ROW_EXTRA
+
+-- Medidas de una fila con barra, en px desde arriba (las usa ShareBars y las pruebas)
+local function BarRowLayout()
+  local iconTop = (BAR_ROW_H - ICON_H) / 2
+  local subBottom = iconTop + ICON_H + 2 - BAR_SUB_LIFT -- (StyleRow: 2 px bajo el icono)
+  local barTop = subBottom + BAR_GAP
+  return { height = BAR_ROW_H, iconTop = iconTop, subBottom = subBottom, barTop = barTop,
+    barBottom = barTop + BAR_H, barLeft = BAR_LEFT, inset = ROW_INSET }
+end
+ES.UI.BarRowLayout = BarRowLayout
+
+-- Una fila del lote: más alta, para que quepa la barra con aire
+local function BarRow(l)
+  l.height = BAR_ROW_H
+  return l
+end
+
+-- Parte (0-1) de `value` en `total`; nil si no hay barra (pierde, o el lote no gana)
+local function Share(value, total)
+  if not (total and total > 0.5 and value and value > 0) then return nil end
+  return math.min(1, value / total)
+end
+
+local function ShareBars(page, lines)
+  local lay = BarRowLayout()
+  for i, row in ipairs(page.rows or {}) do
+    local line = lines[i]
+    -- La línea de abajo, un poco más arriba en las filas altas del lote (StyleRow la
+    -- vuelve a poner en su sitio al repintar la fila con otra línea)
+    if line and line.height == BAR_ROW_H and line.icon then
+      row.sub:SetPoint("BOTTOMLEFT", row.iconSlot, "BOTTOMRIGHT", 10, BAR_SUB_LIFT - 2)
+    end
+    local share = line and line.share
+    if share then
+      if not row.shareBar then
+        row.shareBar = row:CreateTexture(nil, "ARTWORK")
+        row.shareBar:SetHeight(BAR_H)
+        row.shareBar:SetColorTexture(0.25, 0.85, 0.25, 0.7)
+      end
+      local width = math.max(1, ((tonumber(row:GetWidth()) or ES.UI.LIST_WIDTH) - BAR_LEFT - BAR_RIGHT) * share)
+      row.shareBar:ClearAllPoints()
+      -- (alineada con el texto; su borde de abajo, a esa distancia del de la fila)
+      row.shareBar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", BAR_LEFT, lay.height - lay.barBottom)
+      row.shareBar:SetWidth(width)
+      row.shareBar:Show()
+      row.share, row.barLayout = share, lay -- (pruebas)
+    elseif row.shareBar then
+      row.shareBar:Hide()
+      row.share, row.barLayout = nil, nil
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- El lote empezado en el orden en que se hace (openspec earn-hold-up-and-hierarchy, D6):
+-- Comprar → Fabricar → Anunciar, con encabezados de una palabra (solo los que tienen
+-- filas). Lo mismo que sigue el asistente (ES:BatchLines), sin repetir la Lista de compra
+---------------------------------------------------------------------------
+local function StepHead(lines, text)
+  lines[#lines + 1] = { section = GREY .. text .. "|r", batchStep = text }
+end
+
+local function AddBatchSteps(lines, batch, profit)
+  local function Line(bl)
+    local l = BatchLine(bl)
+    l.share = Share(tonumber(bl.profit) or 0, profit)
+    return BarRow(l)
+  end
+  -- 1. Comprar: si falta algo, la Lista de compra (con lo que falta por pagar)
+  local buy = ES.UI.BatchBuy and ES.UI.BatchBuy()
+  if buy and #buy.ah + #buy.vendor > 0 then
+    StepHead(lines, L["Comprar"])
+    lines[#lines + 1] = { icon = "Interface\\Icons\\INV_Misc_Bag_10", title = L["Lista de compra"],
+      value = GREY .. ES.Money(buy.left) .. "|r", batchBuy = true,
+      onClick = function() ES:ShowMainFrame("shopping") end }
+  end
+  -- 2. Fabricar: los intermedios antes de su producto y las líneas que quedan
+  local craft = {}
+  for _, l in ipairs(ES:BatchLines() or {}) do
+    if l.batchMade then
+      local name = ItemLabel(l.item, ES:DataItemName(l.item) or (L["Objeto "] .. l.item))
+      craft[#craft + 1] = BarRow({ icon = l.icon, item = l.item, title = string.format("%d× %s", l.craftCount, name or ""),
+        sub = l.sub, onClick = l.onClick, tooltip = l.tooltip, batchMade = true })
+    elseif l.batchLine and ES.Earn.BatchLeft(l.batchLine) > 0 then
+      craft[#craft + 1] = Line(l.batchLine)
+    end
+  end
+  if #craft > 0 then
+    StepHead(lines, L["Fabricar"])
+    for _, l in ipairs(craft) do lines[#lines + 1] = l end
+  end
+  -- 3. Anunciar (o Vender, si todo va al vendedor): lo ya fabricado
+  local made, ah = {}, false
+  for _, bl in ipairs(batch.lines) do
+    if ES.Earn.BatchLeft(bl) == 0 then
+      made[#made + 1] = Line(bl)
+      if bl.sellWhere ~= "vendor" then ah = true end
+    end
+  end
+  if #made > 0 then
+    StepHead(lines, ah and L["Anunciar"] or L["Vender"])
+    for _, l in ipairs(made) do lines[#lines + 1] = l end
+  end
+end
+
 function ES:RenderEarn()
   local page = self.earnPage
   if not page or not page:IsVisible() then return end
@@ -815,39 +993,52 @@ function ES:RenderEarn()
 
   -- Con un lote empezado, las cifras son las suyas (a los precios de cuando lo empezaste)
   local batch = ES.Earn.ActiveBatch()
+  -- Lo que inviertes, en grande junto al beneficio; el desglose, con el ratón
+  -- (page.investInfo: vuelve = lo que te queda al venderlo todo, tras comisión y depósito)
   if batch then
-    local invest, profit = 0, 0
+    local invest, profit, crafts = 0, 0, 0
     for _, line in ipairs(batch.lines) do
       invest, profit = invest + (tonumber(line.invest) or 0), profit + (tonumber(line.profit) or 0)
+      crafts = crafts + (tonumber(line.crafts) or 0)
     end
-    page.stats.invest:SetText(Signed(invest))
-    page.bags = nil
-    page.investBags:SetText("")
+    page.stats.invest:SetText(ES.Money(invest))
+    page.investInfo = { invest = invest, back = invest + profit, crafts = crafts }
     page.stats.profit:SetText(Signed(-profit))
-    page.stats.count:SetText(tostring(#batch.lines))
     page.addButton:SetText(L["Dejar lote"])
     page.addButton:SetEnabled(true)
     page.assistButton:SetShown(ES.Assistant ~= nil)
   else
-    page.stats.invest:SetText(#res.batch > 0 and Signed(res.invest) or (GREY .. "—|r"))
-    -- (al pintar, no en la caché de ideas: tus bolsas cambian sin que cambien los precios)
-    page.bags = #res.batch > 0 and ES.Earn.FromBags(res.shopping) or nil
-    if page.bags and page.bags.value > 0 then
-      page.investBags:SetText(string.format(L["ya tienes %s · pagas %s"], ES.Money(page.bags.value),
-        ES.Money(math.max(0, res.invest - page.bags.value))))
-    else
-      page.investBags:SetText("")
+    -- (lo que vuelve también cuenta lo que ya tienes hecho de cada línea: idea.made)
+    local crafts, back = 0, 0
+    for _, idea in ipairs(res.batch) do
+      crafts = crafts + (idea.crafts or 0)
+      back = back + (idea.sale or 0) * ((idea.crafts or 0) + (idea.made or 0))
     end
-    page.stats.profit:SetText(#res.batch > 0 and Signed(-res.profit) or (GREY .. "—|r"))
-    page.stats.count:SetText(tostring(#res.batch))
+    local any = #res.batch > 0
+    -- (sin lote, una raya: con la cifra vacía el beneficio y su rótulo se montaban encima)
+    page.stats.invest:SetText(any and ES.Money(res.invest) or (GREY .. "—|r"))
+    page.investLabel:Show()
+    -- (las bolsas, al pintar, no en la caché de ideas: cambian sin que cambien los precios)
+    page.investInfo = any and { invest = res.invest, back = back, crafts = crafts,
+      bags = ES.Earn.FromBags(res.shopping) } or nil
+    page.stats.profit:SetText(any and Signed(-res.profit) or (GREY .. "—|r"))
     -- (sin ninguna línea que fabricar no hay lote que empezar)
-    local any = false
-    for _, idea in ipairs(res.batch) do if (idea.crafts or 0) > 0 then any = true break end end
+    local canStart = false
+    for _, idea in ipairs(res.batch) do if (idea.crafts or 0) > 0 then canStart = true break end end
     page.addButton:SetText(L["Empezar lote"])
-    page.addButton:SetEnabled(any)
+    page.addButton:SetEnabled(canStart)
     page.assistButton:Hide()
   end
+  if batch then page.investLabel:Show() end
+  -- (el tope, solo antes de empezar: el lote empezado ya está fijado)
+  page.budgetCap:SetShown(not batch)
+  page.budgetBox.Sync()
+  page.minBox:SetShown(not batch)
   page.minBox.Sync()
+  -- (el beneficio, a la derecha de lo que inviertes y de su rótulo, si es más ancho)
+  local gap = math.max(36, (tonumber(page.investLabel:GetStringWidth()) or 0) - (tonumber(page.stats.invest:GetStringWidth()) or 0) + 24)
+  page.stats.profit:ClearAllPoints()
+  page.stats.profit:SetPoint("BOTTOMLEFT", page.stats.invest, "BOTTOMRIGHT", gap, 0)
   if showCal then
     self:RenderEarnCalendar(page)
     return
@@ -866,25 +1057,31 @@ function ES:RenderEarn()
   elseif time() - res.scanTime > ES.Earn.OLD_SCAN then
     status = ORANGE .. string.format(L["Precios de hace %d h: escanea antes de fabricar.|r"], math.floor((time() - res.scanTime) / 3600))
   else
-    status = GREY .. string.format(L["Precios de la AH de hace %d min · beneficio igualando a la más barata (comisión y depósito descontados)|r"],
-      math.floor((time() - res.scanTime) / 60))
+    status = GREY .. string.format(L["Precios de hace %d min|r"], math.floor((time() - res.scanTime) / 60))
   end
-  if hidden > 0 and res.minText ~= "" then
-    status = status .. GREY .. string.format(L[" · %d por debajo del mínimo de %s|r"], hidden, res.minText)
+  -- Lote vacío: por qué (Bruno 16-12 vio «—» sin saber que era su mínimo de un 30%)
+  if not batch and res.scanTime and #res.batch == 0 then
+    local over = false
+    for _, idea in ipairs(res.ideas) do if idea.overBudget then over = true break end end
+    if over then
+      status = status .. ORANGE .. "  " .. string.format(L["Con %s no da para ninguna receta: sube lo que inviertes."], ES.Money(ES.Earn.Budget() or 0)) .. "|r"
+    elseif hidden > 0 then
+      local pct = ES.Earn.MinMode() == "pct" and ES.Earn.MinPct() or ES.Earn.DEFAULT_MIN_PCT
+      status = status .. ORANGE .. "  " .. string.format(L["Ninguna receta deja tu rentabilidad mínima (%d%%): bájala arriba."], pct) .. "|r"
+    end
   end
+  -- (las que se quedan fuera por el mínimo, en la ayuda del mínimo: aquí, solo la edad)
+  page.hiddenCount = (res.minText ~= "" and hidden > 0) and hidden or 0
   page.status:SetText(status)
-  -- La lista empieza debajo del estado, que puede ocupar una o dos líneas
-  page.list:SetPoint("TOPLEFT", page.head, "BOTTOMLEFT", 0, -ListGap(page.status:GetStringHeight()))
+  page.list:SetPoint("TOPLEFT", page.head, "BOTTOMLEFT", 0, -ListGap())
 
   local lines = {}
   if batch then
     -- El lote empezado, en lugar del de hoy (que sigue calculándose, pero no lo cambia)
     if Section(lines, "batch", L["Lote empezado"], #batch.lines) then
       local profit = 0
-      for _, line in ipairs(batch.lines) do
-        lines[#lines + 1] = BatchLine(line)
-        profit = profit + (tonumber(line.profit) or 0)
-      end
+      for _, line in ipairs(batch.lines) do profit = profit + (tonumber(line.profit) or 0) end
+      AddBatchSteps(lines, batch, profit)
       lines[#lines + 1] = { total = true, title = L["Total del lote"],
         sub = L["Lo que falta está en la Lista de compra y el asistente te guía. Termina al fabricarlo todo y anunciarlo o venderlo."],
         value = Signed(-profit) }
@@ -897,7 +1094,11 @@ function ES:RenderEarn()
       value = Signed(-(last.profit or 0)) }
   end
   if not batch and #res.batch > 0 and Section(lines, "batch", L["Lote de hoy"], #res.batch) then
-    for _, idea in ipairs(res.batch) do lines[#lines + 1] = IdeaLine(idea) end
+    for _, idea in ipairs(res.batch) do
+      local l = IdeaLine(idea)
+      l.share = Share(idea.lotProfit or idea.profit or 0, res.profit) -- (lo mismo que suma res.profit)
+      lines[#lines + 1] = BarRow(l)
+    end
     lines[#lines + 1] = { total = true, title = L["Total del lote"],
       sub = L["Para comprarlo y que el asistente te guíe: Empezar lote (arriba)."],
       value = Signed(-res.profit) }
@@ -932,8 +1133,7 @@ function ES:RenderEarn()
         and string.format(L["AH %s/u (%d a la venta) · %s"], ES.Money(e.ahPrice or e.ahMin), e.quantity or 0,
           ES.Market.LABELS[idea.verdict] or "")
         or string.format(L["vendedor %s/u"], ES.Money(e.vendor))
-      if idea.cooldown then where = where .. L[" · con enfriamiento"] end
-      lines[#lines + 1] = HideRecipe({ icon = texture or 134400, title = name or e.recipe.name,
+      lines[#lines + 1] = HideRecipe({ icon = texture or 134400, title = (name or e.recipe.name) .. IdeaAlert(idea),
         sub = string.format("%s" .. ES.SEP .. "%s" .. ES.SEP .. "%s" .. ES.SEP .. "%s", ES:ProfLabel(idea.profKey), learn, req, where),
         value = GREEN .. "+" .. ES.Money(PerUnit(e, e.profit)) .. "/u|r", item = e.itemID, tooltip = IdeaTooltip(idea) }, e.id)
     end
@@ -1038,6 +1238,7 @@ function ES:RenderEarn()
     or not res.scanTime and L["Escanea la AH para ver qué da beneficio."]
     or L["Ninguna receta que sabes da beneficio con los precios actuales."]) or "")
   ES.UI.RenderLines(page, lines)
+  ShareBars(page, lines)
 end
 
 -- La ventana junto a la profesión enseña el mismo lote (Earn:Ideas, una sola fuente):

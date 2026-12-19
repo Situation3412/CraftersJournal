@@ -77,23 +77,24 @@ local function Needs()
       if n.source ~= "ah" then need[itemID] = (need[itemID] or 0) + n.need end
     end
   end
-  -- Y lo de vendedor de las demás listas de la compra (Calculadora, Ganar dinero...):
-  -- junto a la AH solo sale lo de la AH, así que esto se compra aquí (Discord: el
-  -- Leaded Vial de la calculadora salía en el panel de la AH). Las de rutas no: ya
-  -- están arriba
+  -- Y lo de las demás listas de la compra (Calculadora, Ganar dinero...) que venda este
+  -- vendedor, como lo de las rutas: también lo marcado «AH». Antes solo lo de «vendedor»
+  -- y con una Calculadora de Iron Oven (Simple Flour y Refreshing Spring Water en «AH»:
+  -- la AH estaba igual o 1c más barata) la ventana no salía junto a su vendedor (Discord,
+  -- 0.78.0). El precio de aquí sale en la fila. Las de rutas no: ya están arriba
   for _, list in ipairs(ES.Shopping and ES.Shopping.Lists() or {}) do
     if list.kind ~= "route" and list.kind ~= "phase" then
       for _, it in ipairs(list.items or {}) do
-        if it.source == "vendor" and (it.need or 0) > 0 then
+        if (it.need or 0) > 0 then
           need[it.itemID] = (need[it.itemID] or 0) + it.need
         end
       end
     end
   end
-  -- Y lo de vendedor del lote empezado de Ganar dinero (lo que le queda: Shopping.BatchList)
+  -- Y lo del lote empezado de Ganar dinero (lo que le queda: Shopping.BatchList)
   local batchList = ES.Shopping and ES.Shopping.BatchList and ES.Shopping.BatchList()
   for _, it in ipairs(batchList and batchList.items or {}) do
-    if it.source == "vendor" and (it.need or 0) > 0 then
+    if (it.need or 0) > 0 then
       need[it.itemID] = (need[it.itemID] or 0) + it.need
     end
   end
@@ -470,7 +471,7 @@ local function CreatePanel()
     local n, total = 0, 0
     for _, e in ipairs(Vendor:List()) do if e.qty > 0 then n, total = n + 1, total + e.cost end end
     if n == 0 then return end
-    ES:Confirm({ key = "noBuyAllConfirm", title = L["Comprar todo"],
+    ES:Confirm({ key = "noBulkConfirm", title = L["Comprar todo"],
       text = string.format(L["¿Comprar %d materiales de la lista de compra por %s?"], n, ES.Money(total)),
       closeOn = "MERCHANT_CLOSED", onYes = function() Vendor:BuyAll() end })
   end)
@@ -481,7 +482,7 @@ local function CreatePanel()
     if #list == 0 then return end
     local total = 0
     for _, e in ipairs(list) do total = total + e.value end
-    ES:Confirm({ key = "noSellAllConfirm", title = L["Vender todo"],
+    ES:Confirm({ key = "noBulkConfirm", title = L["Vender todo"],
       text = string.format(L["¿Vender %d objetos al vendedor por %s?"], #list, ES.Money(total)),
       closeOn = "MERCHANT_CLOSED",
       onYes = function()

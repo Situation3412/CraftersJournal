@@ -23,6 +23,8 @@ local SCROLL_W = 6 -- (la guía del desplazamiento, a la derecha de las filas)
 local WIDTH = 300
 local COST_W = 74 -- columna del valor a la derecha (como mínimo: con uno más ancho, el nombre acaba antes)
 local GREEN = "|cff40ff40"
+local ORANGE = "|cffff9933"
+local GREY = "|cff9d9d9d"
 
 local panel
 
@@ -47,55 +49,251 @@ local function AHFrame()
 end
 
 ---------------------------------------------------------------------------
--- Confirmar antes de anunciar (todos los sitios que anuncian: esta ventana, el
--- Inventario y la vista Profit), con el diálogo común (ES:Confirm, UI.lua). CurseForge:
--- un clic sin querer anunció de golpe lo que acababa de comprar. Su casilla "No volver
--- a mostrar" apaga ES.db.noPostConfirm (Options.lua), que se vuelve a encender en /cj opciones
+-- Anunciar (todos los sitios que anuncian: esta ventana, el Inventario, la ruta y el
+-- lote de Ganar dinero). El primer clic comprueba en la AH la más barata de ahora y el
+-- segundo anuncia con ella: ese doble clic ya hace de confirmación. (simplify-addon-options,
+-- Bruno 18-12: fuera el diálogo «¿Anunciar N × X?» y el aviso de precios viejos, con sus
+-- opciones noPostConfirm y noOldPricesConfirm: con el precio comprobado ya no salían)
 ---------------------------------------------------------------------------
--- Anuncia `n` de `itemID` a `unit` cada uno (`hours` h), preguntando antes si la opción
--- está activada. `done`: lo que se hace después (repintar). `warn`: aviso que se ve sí o
--- sí (en el diálogo o, sin confirmación, en el chat): anunciar todas pese a las alertas
-function Sell.Post(itemID, n, unit, hours, done, warn)
+-- Anuncia `n` de `itemID` a `unit` cada uno (`hours` h). `done`: lo que se hace después
+-- (repintar). `warn`: aviso que se dice en el chat (anunciar todas pese a las alertas).
+-- `fresh`: el precio se acaba de comprobar en la AH (Earn.PostBatchLine)
+-- Precio con la más barata de ahora (`live`, de ES:LiveMinPrice; false: ninguna de
+-- otros): igualarla, nunca 1 cobre por debajo; si es un poco más barata, igualarla; nunca por encima si hay hueco
+-- de más (Earn.LiveDecision, sin la pregunta del lote: lo de tus bolsas se iguala)
+function Sell.LivePrice(unit, live)
+  local p, dip, alt = ES.Earn.LiveDecision(unit, live)
+  return dip and alt or p
+end
+
+function Sell.Post(itemID, n, unit, hours, done, warn, fresh)
   if not n or n <= 0 then return end
-  -- (sin duración, la ruta: la de las opciones o 24 h)
+  -- Precio comprobado en la AH al anunciar (Discord 13-12: Elixir of Holy Power a 5g 79s
+  -- con la más barata a 1g 69s: era el precio del escaneo, de horas antes). Como el lote de
+  -- Ganar dinero (Earn.PostBatchLine): el primer clic busca la más barata de ahora y el
+  -- segundo anuncia con ella (el juego pide un clic tuyo para anunciar). `fresh`: ya está
+  -- comprobado. Devuelve "search" si este clic solo ha buscado
+  local Earn = ES.Earn
+  local failedCheck = false
+  if not fresh and Earn and Earn.LiveFresh then
+    local live = Earn.LiveFresh(itemID)
+    failedCheck = live == nil and Sell.CheckFailed(itemID)
+    -- (si la AH no contestó hace poco, no se vuelve a buscar: se anuncia al de la fila.
+    -- Antes cada clic volvía a buscar y no anunciaba nunca: Bruno 14-12, «N clics»)
+    if live == nil and not failedCheck and ES.CanLiveSearch and ES:CanLiveSearch() and not (ES.Scanner and ES.Scanner:IsBusy()) then
+      -- (con la AH ocupada la búsqueda se tiraba en silencio: a los 3 s contaba como «la AH
+      -- no contestó» y el clic siguiente anunciaba al precio del escaneo, Bruno 18-12)
+      if not Sell.AHReady() then
+        ES:Print(L["La Casa de Subastas está ocupada: vuelve a pulsar en un momento."])
+        return "busy"
+      end
+      ES:LiveMinPrice(itemID, function(min)
+        Earn.SetLive(itemID, min)
+        if min == nil then Sell.MarkFailed(itemID) end
+        if min ~= nil then
+          ES:Print(string.format(L["%s: la más barata ahora, %s. Pulsa otra vez para anunciar a %s."],
+            ES:DataItemName(itemID) or ("#" .. itemID), min and ES.MoneyExact(min) or L["ninguna de otros"],
+            ES.MoneyExact(ES.Ledger.PostPrice(Sell.LivePrice(unit, min)))))
+        end
+        if done then done() end
+      end)
+      return "search"
+    end
+    if live ~= nil then unit = Sell.LivePrice(unit, live) end
+  end
+  -- (sin duración, la ruta: la elegida en la ventana de vender o 24 h)
   hours = hours or ES:AuctionHours() or 24
-  local function Post()
-    ES.Ledger:PostOnAH(itemID, n, unit, hours)
-    if done then done() end
+  -- (escaneando no se anuncia: PostOnAH ya lo dice, y el aviso sobra)
+  if warn and not (ES.Scanner and ES.Scanner:IsBusy()) then ES:Print(warn) end
+  ES.Ledger:PostOnAH(itemID, n, unit, hours)
+  if done then done() end
+end
+
+-- Al abrir la ventana con la AH, todas las filas que van a la AH comprueban solas su
+-- precio en la AH, de una en una (Bruno, 14-12: un clic, un anuncio). Cada búsqueda repinta
+-- la fila con el precio de ahora y «comprobado» en verde; las que van a caducar (LIVE_REFRESH) se
+-- vuelven a comprobar mientras la ventana sigue abierta. Nada escaneando, con un anuncio
+-- en marcha ni justo después de un clic (la AH atiende una cosa cada vez)
+Sell.RECHECK = 5 -- s entre repasos con la ventana abierta (Earn.LIVE_REFRESH dice cuáles)
+Sell.CLICK_PAUSE = 2 -- s sin comprobar tras un clic en una fila
+local autoBusy, autoTried, autoTimer, failed, pauseUntil = false, {}, false, {}, 0
+local priority -- { itemID, refresh }: la fila bajo el ratón, la siguiente en comprobarse
+local lastAuto = 0 -- GetTime() de la última búsqueda que lanzamos solos
+Sell.AUTO_GAP = 2 -- s como mínimo entre dos búsquedas nuestras (que la AH quede libre para tu clic)
+
+-- ¿Mejor no buscar ahora por nuestra cuenta? (Bruno 16-12: «La Casa de Subastas está
+-- ocupada: vuelve a pulsar» al vender, sobre todo fuera de la vista de comprar). La AH
+-- atiende un mensaje cada vez: si está ocupada, o estás en vender, en el detalle de un
+-- objeto o en tus subastas (esas vistas buscan por su cuenta), nuestras búsquedas se
+-- cruzan con las suyas y con tu clic de anunciar
+-- Bruno 18-12 (más clics y «ocupada» todavía): también en las vistas de vender de la AH, que
+-- es donde se está al vender (antes solo en comprar, y las filas caducaban). No en el
+-- detalle de un objeto ni en tus subastas: enseñan resultados de búsqueda
+function Sell.AHQuiet()
+  if not Sell.AHReady() then return false end
+  local f, modes = AuctionHouseFrame, AuctionHouseFrameDisplayMode
+  if f and f.GetDisplayMode and modes and modes.Buy then
+    local ok, m = pcall(f.GetDisplayMode, f)
+    if ok and m ~= nil and m ~= modes.Buy and m ~= modes.ItemSell and m ~= modes.CommoditiesSell then return false end
   end
-  -- Precios viejos (Ledger.OLD_PRICES, una hora): antes de anunciar, ¿igual o escaneas
-  -- antes? Otros pueden haber bajado el precio. Un solo diálogo: dice también cuántas y a
-  -- qué precio (encadenar dos diálogos no se puede: el segundo se cerraba con el primero).
-  -- Su casilla "No volver a mostrar" apaga ES.db.noOldPricesConfirm (Options.lua)
-  local state, hoursOld
-  if ES.Ledger.PostPriceState then state, hoursOld = ES.Ledger:PostPriceState() end
-  if state == "old" and not ES.db.noOldPricesConfirm then
-    ES:Confirm({
-      key = "noOldPricesConfirm", title = L["Precios de la AH viejos"],
-      text = string.format(L["El último escaneo es de hace %d h: otros vendedores pueden haber bajado el precio."], math.max(1, hoursOld or 1))
-        .. "\n\n" .. string.format(L["¿Anunciar %d × %s a %s cada uno (%d h)?"], n,
-          (ES.UI.ItemLabel(itemID, "#" .. itemID)), ES.Money(ES.Ledger.PostPrice(unit)), hours or 24),
-      extra = 30, warn = warn,
-      yes = L["Anunciar igual"], no = L["Escanear antes"],
-      onYes = Post,
-      onNo = function() if ES.Scanner then ES.Scanner:Start("anunciar: Escanear antes") end end,
-      closeOn = "AUCTION_HOUSE_CLOSED",
-    })
+  return (GetTime and GetTime() or 0) - lastAuto >= Sell.AUTO_GAP
+end
+
+-- ¿Acepta la AH un mensaje ahora? (libre y sin un anuncio nuestro por confirmar)
+function Sell.AHReady()
+  local A = C_AuctionHouse
+  if A and A.IsThrottledMessageSystemReady and not A.IsThrottledMessageSystemReady() then return false end
+  return not (ES.Ledger and ES.Ledger.pendingPost)
+end
+
+-- El ratón sobre una fila que anuncia (esta ventana o el paso «Anunciar» del lote): ahí va
+-- a llegar un clic, así que no se lanza ninguna búsqueda de fondo que ocupe la AH (Bruno
+-- 18-12: la búsqueda al pasar el ratón era la que hacía salir «ocupada»). Se suelta al
+-- irse el ratón (o al ocultarse el tooltip); por si acaso, como mucho HOVER_HOLD s
+Sell.HOVER_HOLD = 10
+local hover -- { itemID, at }
+function Sell.HoverStart(itemID) hover = { itemID = itemID, at = GetTime and GetTime() or 0 } end
+function Sell.HoverEnd() hover = nil end
+-- itemID de la fila bajo el ratón, o nil
+function Sell.Hovering()
+  if hover and (GetTime and GetTime() or 0) - hover.at <= Sell.HOVER_HOLD then return hover.itemID end
+  hover = nil
+  return nil
+end
+-- ¿El ratón está sobre la ventana (entre filas, en los selectores...)?
+local function MouseOnPanel()
+  return panel and panel:IsShown() and panel.IsMouseOver and panel:IsMouseOver() or false
+end
+-- La AH no contestó a la búsqueda de este objeto hace menos de FAILED_KEEP s
+Sell.FAILED_KEEP = 90
+function Sell.MarkFailed(itemID) failed[itemID] = time() end
+function Sell.CheckFailed(itemID)
+  local t = failed[itemID]
+  return t ~= nil and time() - t <= Sell.FAILED_KEEP
+end
+function Sell.PauseAutoCheck() pauseUntil = (GetTime and GetTime() or 0) + Sell.CLICK_PAUSE end
+-- `refresh`: qué repintar tras cada búsqueda (por defecto, esta ventana; el asistente del
+-- lote pasa el suyo)
+function Sell:AutoCheck(list, refresh)
+  local function Repaint()
+    if refresh then refresh()
+    elseif panel and panel:IsShown() and ES:IsAuctionHouseOpen() then Sell:Refresh() end
+  end
+  local Earn = ES.Earn
+  if autoBusy or not (Earn and Earn.LiveFresh) or not (ES.CanLiveSearch and ES:CanLiveSearch())
+    or (ES.Scanner and ES.Scanner:IsBusy()) or (ES.Ledger and ES.Ledger.pendingPost) then return end
+  if (GetTime and GetTime() or 0) < pauseUntil then
+    if not autoTimer then
+      autoTimer = true
+      C_Timer.After(Sell.CLICK_PAUSE, function()
+        autoTimer = false
+        Repaint()
+      end)
+    end
     return
   end
-  -- Sin confirmar: una sola unidad (un clic sin querer no hace daño), o si ahora no se
-  -- puede (escaneando: PostOnAH ya lo dice)
-  if n <= 1 or ES.db.noPostConfirm or (ES.Scanner and ES.Scanner:IsBusy()) then
-    if warn and not (ES.Scanner and ES.Scanner:IsBusy()) then ES:Print(warn) end
-    Post()
-    return
+  local now = time()
+  -- Con el ratón encima (va a llegar un clic): solo la fila bajo el ratón, y solo si su
+  -- precio ya no vale (el clic tendría que buscar igual); el resto espera a que se vaya
+  local held = Sell.Hovering()
+  local onPanel = held ~= nil or MouseOnPanel()
+  for i = 1, #list do
+    local id = list[i].itemID
+    local tried = autoTried[id]
+    -- (se vuelve a comprobar antes de que caduque: LIVE_REFRESH)
+    local age = Earn.LiveAge and Earn.LiveAge(id)
+    local every = Earn.LIVE_REFRESH or Earn.LIVE_FRESH
+    local due = (age == nil or age >= every) and not (tried and now - tried < every)
+    if onPanel then due = id == held and age == nil and not (tried and now - tried < Sell.AUTO_GAP) end
+    if (list[i].ahN or 0) > 0 and due then
+      -- (la AH ocupada o en otra vista: se vuelve a mirar al rato, sin buscar)
+      if not Sell.AHQuiet() then
+        if not autoTimer and C_Timer and C_Timer.After then
+          autoTimer = true
+          C_Timer.After(Sell.AUTO_GAP, function()
+            autoTimer = false
+            Repaint()
+          end)
+        end
+        return
+      end
+      autoBusy, autoTried[id], lastAuto = true, now, GetTime and GetTime() or 0
+      ES:LiveMinPrice(id, function(min)
+        Earn.SetLive(id, min)
+        if min == nil then Sell.MarkFailed(id) end
+        autoBusy = false
+        local p = priority
+        priority = nil
+        if p then Sell.CheckNow(p.itemID, p.refresh) end
+        Repaint()
+      end)
+      return
+    end
   end
-  ES:Confirm({
-    key = "noPostConfirm", title = L["Anunciar en la Casa de Subastas"],
-    text = string.format(L["¿Anunciar %d × %s a %s cada uno (%d h)?"], n,
-      (ES.UI.ItemLabel(itemID, "#" .. itemID)), ES.Money(ES.Ledger.PostPrice(unit)), hours or 24),
-    warn = warn, onYes = Post, closeOn = "AUCTION_HOUSE_CLOSED",
-  })
+  -- Todas comprobadas: otro repaso al rato, para las que caduquen
+  if not autoTimer and C_Timer and C_Timer.After then
+    autoTimer = true
+    C_Timer.After(Sell.RECHECK, function()
+      autoTimer = false
+      Repaint()
+    end)
+  end
+end
+function Sell.ResetAutoCheck() autoBusy, autoTried, failed, pauseUntil, priority, lastAuto, hover = false, {}, {}, 0, nil, 0, nil end
+
+-- Al pasar el ratón por una fila: el ratón queda «encima» (Sell.HoverStart: sin búsquedas
+-- de fondo) y, solo si su precio ya no vale (más de LIVE_FRESH s), se mira la más barata
+-- ya: el clic tendría que buscar igual (Bruno 16-12: «tiene que detectar igualmente si hay
+-- un undercut»). Con el precio aún bueno no se busca: esa búsqueda ocupaba la AH justo
+-- cuando llegaba el clic y salía «ocupada» (Bruno 18-12)
+function Sell.CheckNow(itemID, refresh)
+  local Earn = ES.Earn
+  if not (Earn and Earn.LiveAge) or not itemID then return end
+  Sell.HoverStart(itemID)
+  if Earn.LiveAge(itemID) ~= nil then return end
+  if not (ES.CanLiveSearch and ES:CanLiveSearch()) or (ES.Scanner and ES.Scanner:IsBusy())
+    or (ES.Ledger and ES.Ledger.pendingPost) then return end
+  if autoBusy then priority = { itemID = itemID, refresh = refresh } return end
+  if not Sell.AHQuiet() then return end
+  autoBusy, autoTried[itemID], lastAuto = true, time(), GetTime and GetTime() or 0
+  ES:LiveMinPrice(itemID, function(min)
+    Earn.SetLive(itemID, min)
+    if min == nil then Sell.MarkFailed(itemID) end
+    autoBusy = false
+    local p = priority
+    priority = nil
+    if p and p.itemID ~= itemID then Sell.CheckNow(p.itemID, p.refresh) end
+    if refresh then refresh()
+    elseif panel and panel:IsShown() and ES:IsAuctionHouseOpen() then Sell:Refresh() end
+  end)
+end
+
+-- A cuánto anunciar frente a la más barata de ahora: igualarla (por defecto) o 1 cobre
+-- menos (ES.db.postPrice, el selector de arriba de esta ventana; Bruno 16-12)
+Sell.PRICE_MODES = { { value = "match", text = "Igualar" }, { value = "undercut", text = "1 cobre menos" } }
+function Sell.PriceMode() return ES.db and ES.db.postPrice == "undercut" and "undercut" or "match" end
+function Sell.SetPriceMode(v) ES.db.postPrice = v == "undercut" and "undercut" or nil end
+
+-- Duración de todas las subastas de la ventana (Bruno 18-12: la fila entera anuncia, así
+-- que la duración no se podía tocar desde aquí). Solo aquí (simplify-addon-options: su copia
+-- en /cj opciones se quitó). ES.db.auctionHours, ES:AuctionHours: se guarda entre sesiones
+-- y vale también para el Inventario y la ruta. Automática (por defecto): 24 h lo que se
+-- vende bien y 8 h lo dudoso. Las de la AH de Forever: 2, 8 y 24 h
+Sell.HOUR_MODES = { { value = "auto", text = "Auto" }, { value = 2, text = "2 h" }, { value = 8, text = "8 h" }, { value = 24, text = "24 h" } }
+function Sell.HoursMode() return ES:AuctionHours() or "auto" end
+function Sell.SetHoursMode(v)
+  ES.db.auctionHours = (v == 2 or v == 8 or v == 24) and v or nil
+end
+
+-- Lo que hará un clic en la fila de `itemID`, para decirlo en ella (Bruno 18-12: varios
+-- clics y «ocupada» sin saber por qué): "ready" (precio de hace segundos y la AH libre: el
+-- clic anuncia), "checking" (buscando su precio), "busy" (precio bueno, pero la AH ocupada o
+-- el anuncio anterior sin confirmar: espera) o nil (sin precio de ahora: el clic lo busca)
+function Sell.RowState(itemID)
+  if not (ES.CanLiveSearch and ES:CanLiveSearch()) then return nil end
+  if ES.LiveSearching and ES:LiveSearching(itemID) then return "checking" end
+  if not (ES.Earn and ES.Earn.LiveFresh and ES.Earn.LiveFresh(itemID) ~= nil) then return nil end
+  return Sell.AHReady() and "ready" or "busy"
 end
 
 -- ¿Las alertas dejaron en la AH solo una parte de lo que podrías vender?
@@ -123,6 +321,14 @@ local function RowClick(self, button)
     if ES.Inventory then ES.Inventory.SetNeverSell(e.itemID, true) end
     return
   end
+  -- La AH ocupada o buscando el precio de esta fila: el clic no haría nada bueno (el
+  -- anuncio no llega, la búsqueda se tira) y antes solo llenaba el chat de «ocupada». La
+  -- fila ya lo dice («espera a la AH», «comprobando…») y se enciende al quedar libre
+  if (ES.CanLiveSearch and ES:CanLiveSearch()) and (not Sell.AHReady() or (ES.LiveSearching and ES:LiveSearching(e.itemID))) then
+    Sell:Refresh()
+    return
+  end
+  Sell.PauseAutoCheck()
   local refresh = function() C_Timer.After(0.6, function() Sell:Refresh() end) end
   -- Ctrl+clic: todas las que podrías vender, sin el tope de las alertas (avisando)
   if IsControlKeyDown and IsControlKeyDown() and Capped(e) then
@@ -138,6 +344,7 @@ end
 
 local function RowEnter(self)
   if not self.entry then return end
+  Sell.CheckNow(self.entry.itemID)
   if ES.Inventory and ES.Inventory.Tooltip then
     ES.Inventory.Tooltip(self.entry, true)(self) -- (sin sus líneas de clic: aquí van las de esta ventana)
   end
@@ -241,6 +448,56 @@ function Sell:UpdateWait()
   end
 end
 
+-- Debajo de la ventana, un aviso pequeño: lo que quitas con clic derecho («no venderlo
+-- nunca») se recupera en la pestaña Inventario, sección «No se venden» (Bruno 18-12). Con
+-- su cruz se cierra para siempre (ES.db.noNeverSellTip)
+function Sell.NeverTipOn() return not (ES.db and ES.db.noNeverSellTip) end
+function Sell.CloseNeverTip()
+  ES.db.noNeverSellTip = true
+  if panel and panel.neverTip then panel.neverTip:Hide() end
+end
+
+local function CreateNeverTip(f)
+  local t = CreateFrame("Frame", nil, f, "BackdropTemplate")
+  t:SetPoint("TOPLEFT", f, "BOTTOMLEFT", 0, 2)
+  t:SetPoint("TOPRIGHT", f, "BOTTOMRIGHT", 0, 2)
+  t:SetBackdrop({
+    bgFile = "Interface\\Buttons\\WHITE8X8",
+    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 },
+  })
+  local G = ES.UI.BROWN.group
+  t:SetBackdropColor(G[1], G[2], G[3], 0.99)
+  t:SetBackdropBorderColor(0.52, 0.38, 0.17, 1)
+  t:EnableMouse(true)
+  t.icon = t:CreateTexture(nil, "ARTWORK")
+  t.icon:SetSize(16, 16)
+  t.icon:SetPoint("TOPLEFT", 10, -8)
+  t.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag_08") -- (el de la pestaña Inventario)
+  t.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  t.close = CreateFrame("Button", nil, t, "UIPanelCloseButton")
+  t.close:SetSize(22, 22)
+  t.close:SetPoint("TOPRIGHT", 0, 0)
+  t.close:SetScript("OnClick", function() Sell.CloseNeverTip() end)
+  t.text = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  t.text:SetPoint("TOPLEFT", t.icon, "TOPRIGHT", 6, 0)
+  t.text:SetWidth(WIDTH - 10 - 16 - 6 - 24)
+  t.text:SetJustifyH("LEFT")
+  if t.text.SetSpacing then t.text:SetSpacing(2) end
+  t:Hide()
+  return t
+end
+
+function Sell:UpdateNeverTip()
+  local t = panel and panel.neverTip
+  if not t then return end
+  if not Sell.NeverTipOn() then t:Hide() return end
+  t.text:SetText(string.format(L["Lo que quitas con clic derecho vuelve desde la pestaña %s del addon, en «%s»."],
+    L["Inventario"], L["No se venden"]))
+  t:SetHeight(math.max(32, math.min(tonumber(t.text:GetStringHeight()) or 12, 60) + 18))
+  t:Show()
+end
+
 local function CreatePanel(parent)
   local f = CreateFrame("Frame", "CraftersJournalAuctionSellPanel", parent or UIParent, "BackdropTemplate")
   f:SetWidth(WIDTH)
@@ -274,6 +531,34 @@ local function CreatePanel(parent)
   f.sub:SetPoint("TOPLEFT", f.title, "BOTTOMLEFT", 0, -3)
   f.sub:SetWidth(WIDTH - 24)
   f.sub:SetJustifyH("LEFT")
+  -- Igualar / 1 cobre menos: a cuánto se anuncia frente a la más barata de ahora
+  f.priceMode = ES.UI.Segmented(f, Sell.PRICE_MODES, function(v)
+    Sell.SetPriceMode(v)
+    Sell:Refresh()
+  end, 110, 20)
+  for _, b in ipairs(f.priceMode.buttons) do
+    b:SetScript("OnEnter", function(btn)
+      GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+      GameTooltip:AddLine(L["Al anunciar, frente a la más barata de ahora (se comprueba sola antes de tu clic)."], 1, 1, 1, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
+  -- Auto / 2 h / 8 h / 24 h: la duración de todas (las filas, el depósito y lo que se
+  -- arriesga se recalculan con ella; también el Inventario: ES:ApplyOptions)
+  f.hoursMode = ES.UI.Segmented(f, Sell.HOUR_MODES, function(v)
+    Sell.SetHoursMode(v)
+    ES:ApplyOptions("auctionHours")
+  end, 70, 20)
+  for _, b in ipairs(f.hoursMode.buttons) do
+    b:SetScript("OnEnter", function(btn)
+      GameTooltip:SetOwner(btn, "ANCHOR_TOP")
+      GameTooltip:AddLine(L["Duración de todas estas subastas. Auto: 24 h lo que se vende bien y 8 h lo dudoso (si caduca, pierdes menos depósito)."], 1, 1, 1, true)
+      GameTooltip:AddLine(L["Es la misma que en /cj opciones."], 0.6, 0.6, 0.6, true)
+      GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  end
   -- Las filas, en una lista que se desplaza (ES.UI.WheelScroll, con su guía a la derecha)
   f.scroll = ES.UI.WheelScroll(f, ROW_H)
   f.content = CreateFrame("Frame", nil, f.scroll)
@@ -285,6 +570,7 @@ local function CreatePanel(parent)
   f.hint:SetJustifyH("LEFT")
   if f.hint.SetSpacing then f.hint:SetSpacing(2) end
   f.wait = CreateWait(f)
+  f.neverTip = CreateNeverTip(f)
   f:Hide()
   return f
 end
@@ -318,7 +604,10 @@ local function GetRow(f, i)
     row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     row:SetScript("OnClick", RowClick)
     row:SetScript("OnEnter", RowEnter)
-    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    row:SetScript("OnLeave", function()
+      Sell.HoverEnd() -- (el repaso de fondo vuelve a buscar)
+      GameTooltip:Hide()
+    end)
     f.rows[i] = row
   end
   return f.rows[i]
@@ -382,6 +671,14 @@ function Sell:Refresh()
   panel.sub:SetText(not scanning and ES.Ledger:PostPriceWarning() or L["Para vender en la AH, de tus bolsas:"])
   local function H(fs) return math.min(tonumber(fs:GetStringHeight()) or 12, 40) end
   local y = -(10 + H(panel.title) + 3 + H(panel.sub) + 8)
+  panel.priceMode:ClearAllPoints()
+  panel.priceMode:SetPoint("TOPLEFT", 10, y)
+  panel.priceMode:SetValue(Sell.PriceMode())
+  y = y - 26
+  panel.hoursMode:ClearAllPoints()
+  panel.hoursMode:SetPoint("TOPLEFT", 10, y)
+  panel.hoursMode:SetValue(Sell.HoursMode())
+  y = y - 28
   local visible = math.min(#list, MAX_ROWS)
   -- La lista: se ven MAX_ROWS y el resto se desplaza (sin perder dónde estabas al repintar)
   panel.scroll:ClearAllPoints()
@@ -406,9 +703,19 @@ function Sell:Refresh()
     local verdict = ES.Market.LABELS and ES.Market.LABELS[e.verdict]
     local capped = Capped(e)
     anyCapped = anyCapped or capped
-    local qty = capped and string.format(L["Anuncias %d de %d × %s · %d h"], e.ahN, e.sellN, ES.Money(e.listPrice), e.hours or 24)
-      or string.format(L["Anuncias %d × %s · %d h"], e.ahN, ES.Money(e.listPrice), e.hours or 24)
-    row.qty:SetText(qty .. (verdict and (ES.SEP .. verdict) or ""))
+    local qty = capped and string.format(L["Anuncias %d de %d × %s · %d h"], e.ahN, e.sellN, ES.MoneyExact(e.listPrice), e.hours or 24)
+      or string.format(L["Anuncias %d × %s · %d h"], e.ahN, ES.MoneyExact(e.listPrice), e.hours or 24)
+    -- Comprobado en la AH (Sell:AutoCheck o el primer clic): en verde. En la AH, solo de
+    -- otro nivel de objeto (mismo nombre, otro objeto): se dice
+    -- Lo que hará el clic: verde, anuncia ya; gris, espera (Sell.RowState)
+    local state = Sell.RowState(e.itemID)
+    local stateText = state == "ready" and (GREEN .. L[" · comprobado"] .. "|r")
+      or state == "checking" and (GREY .. L[" · comprobando…"] .. "|r")
+      or state == "busy" and (GREY .. L[" · espera a la AH"] .. "|r") or ""
+    local other = ES.LiveOtherLevel and ES:LiveOtherLevel(e.itemID)
+    row.qty:SetText(qty .. (verdict and (ES.SEP .. verdict) or "")
+      .. stateText
+      .. (other and (ORANGE .. string.format(L[" · en la AH, de nivel %d"], other) .. "|r") or ""))
     row.cost:SetText(GREEN .. "+" .. ES.Money(e.ahN * (e.ahUnit or 0)) .. "|r")
     ES.UI.NameBeforeValue(row.name, row, row.cost, 4, COST_W) -- (el nombre, antes del valor: no se montan)
     row:Show()
@@ -433,15 +740,19 @@ function Sell:Refresh()
   -- (hasta 4 líneas: con Ctrl+clic)
   y = y - 4 - math.max(14, math.min(tonumber(panel.hint:GetStringHeight()) or 0, 90))
   panel:SetHeight(-y + 10)
+  self:UpdateNeverTip()
   self:UpdateWait()
   panel:Show()
+  self:AutoCheck(list)
   ES:WindowTip("sell") -- (la primera vez: se puede quitar en /cj opciones)
   PlaceShopping() -- (la lista de compra, a la derecha de esta)
 end
 
 do
   local f = CreateFrame("Frame")
-  for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED" }) do
+  -- (la AH ocupada o libre otra vez: la fila dice si el clic anuncia ya, Sell.RowState)
+  for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED",
+    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" }) do
     ES.SafeRegister(f, e)
   end
   -- Agrupado: se repinta una vez cuando dejan de llegar eventos (cada uno aplaza el
@@ -466,6 +777,7 @@ do
     if not ES.db then return end
     if event == "AUCTION_HOUSE_CLOSED" then
       Sell.closed = nil
+      Sell.ResetAutoCheck()
       gen = gen + 1 -- (lo pendiente ya no hace falta)
       if panel then panel:Hide() end
       return
@@ -478,6 +790,10 @@ do
     -- bolsas llegan sin parar yendo por el mundo (otros addons piden objetos) y cada uno
     -- programaba un repintado
     if event ~= "AUCTION_HOUSE_SHOW" and not ES:IsAuctionHouseOpen() then return end
+    if event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" or event == "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" then
+      if panel and panel:IsShown() then Queue(0.05) end
+      return
+    end
     Queue(event == "GET_ITEM_INFO_RECEIVED" and 0.6 or 0.3)
   end)
 end

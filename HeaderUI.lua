@@ -91,6 +91,13 @@ end
 -- Discord seleccionado para copiarlo con Ctrl+C
 ---------------------------------------------------------------------------
 ES.DISCORD_URL = "https://discord.gg/jVAK7DvtMu"
+-- Donde se descarga la app de Windows (el aviso de la app, CreateAppPromo)
+ES.APP_URL = "https://crafterjournalforever.com/download"
+-- (farm-more-on-web) Todos los spots de farmeo, en la web: el aviso «Hay muchos más en la web» de la pestaña
+ES.FARMS_URL = "https://crafterjournalforever.com/farms"
+-- (add-coffee-link) Invitar a un café al autor: la taza junto al Discord en /cj opciones
+ES.COFFEE_URL = "https://buymeacoffee.com/brunobasas"
+ES.COFFEE_ICON = "Interface\\AddOns\\CraftersJournal\\Media\\Options\\Coffee"
 local BUG_ICON = "Interface\\HelpFrame\\HelpIcon-Bug"
 
 local reportDialog
@@ -127,7 +134,7 @@ local function ReportDialog()
   box:SetJustifyH("CENTER")
   -- Solo para copiar: si se escribe algo, vuelve el enlace
   box:SetScript("OnTextChanged", function(self, user)
-    if user then self:SetText(ES.DISCORD_URL) self:HighlightText() end
+    if user then self:SetText(d.url or ES.DISCORD_URL) self:HighlightText() end
   end)
   box:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
   box:SetScript("OnMouseUp", function(self) self:HighlightText() end)
@@ -141,25 +148,55 @@ local function ReportDialog()
   ok:SetText(OKAY or "Ok")
   ok:SetScript("OnClick", function() d:Hide() end)
 
+  -- (solo en la de la app) No volver a enseñar el aviso de la app bajo Escanear
+  d.hide = CreateFrame("CheckButton", nil, d, "UICheckButtonTemplate")
+  d.hide:SetSize(24, 24)
+  d.hide:SetPoint("TOP", box, "BOTTOM", -100, -8)
+  d.hideLabel = d:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  d.hideLabel:SetPoint("LEFT", d.hide, "RIGHT", 2, 0)
+  d.hide:SetScript("OnClick", function(self) ES:SetAppPromoHidden(self:GetChecked() and true or false) end)
+
   d:SetScript("OnShow", function()
     -- Textos al mostrarse: el idioma puede haber cambiado. "join": la invitación al
-    -- Discord de la ventana de opciones; si no, informar de un error
-    if d.kind == "join" then
+    -- Discord de la ventana de opciones; "app": dónde descargar la app (el aviso bajo
+    -- Escanear); si no, informar de un error
+    local app, coffee, farms = d.kind == "app", d.kind == "coffee", d.kind == "farms"
+    d.url = app and ES.APP_URL or coffee and ES.COFFEE_URL or farms and ES.FARMS_URL or ES.DISCORD_URL
+    d:SetHeight(app and 236 or 200)
+    d.hide:SetShown(app)
+    d.hideLabel:SetShown(app)
+    if app then
+      d.title:SetText(L["App de Crafter's Journal"])
+      d.text:SetText(L["Gratis, para Windows. Trae al addon el último escaneo de tu Casa de Subastas que haya subido cualquier jugador: si es reciente, no tienes que escanear tú. Copia el enlace y ábrelo en tu navegador."])
+      d.label:SetText(L["Descarga (Ctrl+C para copiar):"])
+      d.hideLabel:SetText(L["No volver a mostrar"])
+      d.hide:SetChecked(ES.db.noAppPromo == true)
+    elseif farms then
+      -- (farm-more-on-web) Sin membresía ni pagos ni cuántos hay: solo que la web tiene más
+      d.title:SetText(L["Spots de farmeo"])
+      d.text:SetText(L["En la web están todos los spots, con lo que rinden y lo que cae. Copia el enlace y ábrelo en tu navegador."])
+      d.label:SetText(L["Enlace (Ctrl+C para copiar):"])
+    elseif coffee then
+      d.title:SetText(L["Invítame a un café"])
+      d.text:SetText(L["¿Te es útil el addon? Copia el enlace y ábrelo en tu navegador."])
+      d.label:SetText(L["Enlace (Ctrl+C para copiar):"])
+    elseif d.kind == "join" then
       d.title:SetText(L["Únete a nuestro Discord"])
       d.text:SetText(L["Novedades, ideas y ayuda con el addon. Copia el enlace y ábrelo en tu navegador."])
     else
       d.title:SetText(L["Informar de un error"])
       d.text:SetText(L["¿Has visto información incorrecta, un error o algo nuevo que falte? Cuéntalo en el Discord con una captura de pantalla."])
     end
-    d.label:SetText(L["Discord (Ctrl+C para copiar):"])
-    box:SetText(ES.DISCORD_URL)
+    if not app and not coffee and not farms then d.label:SetText(L["Discord (Ctrl+C para copiar):"]) end
+    box:SetText(d.url)
     box:SetFocus()
     box:HighlightText()
   end)
   return d
 end
 
--- `kind`: "join" para la invitación al Discord; sin nada, informar de un error
+-- `kind`: "join" para la invitación al Discord, "app" para descargar la app, "farms" para los spots de la web, "coffee" para
+-- invitar a un café (la taza de /cj opciones); sin nada, informar de un error
 function ES:ShowReportDialog(kind)
   local d = ReportDialog()
   d.kind = kind
@@ -192,6 +229,87 @@ local function CreateReport(f)
     GameTooltip:Show()
   end)
   b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+---------------------------------------------------------------------------
+-- Aviso de la app de Windows (promote-app-in-addon): una línea pequeña bajo Escanear,
+-- «Deja de escanear: usa la app de Crafter's Journal»; al pulsarla, la ventana de copiar
+-- con la dirección de la descarga (el juego no abre enlaces ni escribe en el
+-- portapapeles). Es cierto porque la app escribe en CraftersJournalData el último
+-- escaneo de tu AH que subió cualquier jugador y ES:CurrentScan lo usa si es más nuevo
+-- que el tuyo (CommunityPrices.lua). Sin membresía ni nada de pago (política de Blizzard).
+-- No sale si ya tienes la app (ES.HasApp), si la escondes (ES.db.noAppPromo: casilla de
+-- su ventana o /cj opciones, General) ni en la copia sin la web (ES.WebEnabled)
+---------------------------------------------------------------------------
+-- La app está instalada y enlazada: ha escrito sus datos en CraftersJournalData (precios
+-- o farmeos de la comunidad)
+function ES.HasApp()
+  return type(rawget(_G, "CraftersJournalPrices")) == "table"
+    or type(rawget(_G, "CraftersJournalCommunity")) == "table"
+end
+
+function ES:AppPromoOn()
+  -- (ES.devForceAppPromo: /cj app de DevTools.lua, para verlo teniendo la app)
+  return ES.WebEnabled() and not (self.db and self.db.noAppPromo) and (ES.devForceAppPromo or not ES.HasApp())
+end
+
+-- La línea azul en sí (sin colocar): la de bajo Escanear y la de encima del botón de la AH
+local function NewAppPromo(parent)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetHeight(14)
+  b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  b.text:SetPoint("RIGHT", 0, 0)
+  b.text:SetTextColor(0.5, 0.8, 1)
+  b:SetScript("OnClick", function() GameTooltip:Hide() ES:ShowReportDialog("app") end)
+  b:SetScript("OnEnter", function(self)
+    self.text:SetTextColor(1, 1, 1)
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine(L["App de Crafter's Journal"])
+    GameTooltip:AddLine(L["Clic: el enlace para descargarla."], 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function(self)
+    self.text:SetTextColor(0.5, 0.8, 1)
+    GameTooltip:Hide()
+  end)
+  return b
+end
+
+local function CreateAppPromo(f)
+  local b = NewAppPromo(f)
+  f.appPromo = b
+  b:SetPoint("TOPRIGHT", f.scanButton, "BOTTOMRIGHT", -2, -1)
+  ES.appPromo = b -- (la ventana se rehace al cambiar de idioma: el último)
+  ES:UpdateAppPromo()
+end
+
+-- (app-hint-first-install) La misma línea encima del botón de la AH (UI.lua, al crearlo),
+-- sobre el texto de los precios: es donde el jugador va a escanear
+function ES:AttachAppPromoAH(ahButton)
+  if self.appPromoAH or not ahButton then return self.appPromoAH end
+  local b = NewAppPromo(ahButton)
+  b:SetPoint("BOTTOMRIGHT", ahButton, "TOPRIGHT", -4, 16)
+  self.appPromoAH = b
+  self:UpdateAppPromo()
+  return b
+end
+
+function ES:UpdateAppPromo()
+  local on = self:AppPromoOn()
+  for _, b in ipairs({ self.appPromo or false, self.appPromoAH or false }) do
+    if b then
+      b.text:SetText(L["Deja de escanear: usa la app de Crafter's Journal"])
+      b:SetWidth(math.max(1, b.text:GetStringWidth() or 0))
+      b:SetShown(on)
+    end
+  end
+end
+
+function ES:SetAppPromoHidden(hidden)
+  self.db.noAppPromo = hidden or nil
+  self:UpdateAppPromo()
+  -- (y la línea de la app del panel de farmeo, FarmUI.ShowAppNudge)
+  if self.FarmUI and self.FarmUI.RenderPanel then self.FarmUI.RenderPanel() end
 end
 
 ---------------------------------------------------------------------------
@@ -338,6 +456,7 @@ function ES:CreateHeader(f)
   CreateLanguage(f)
   CreateOptionsButton(f)
   CreateReport(f)
+  CreateAppPromo(f)
   -- Exportar a la web (Export.lua): solo en la copia del desarrollador (ES.WebEnabled, Core.lua)
   if ES.CreateExportButton and ES.WebEnabled() then ES:CreateExportButton(f) end
 

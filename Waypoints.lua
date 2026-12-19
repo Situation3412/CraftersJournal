@@ -129,13 +129,55 @@ local function Spawn(spawns, home)
   return area, best[1] / 100, best[2] / 100
 end
 
+-- PNJ de temporada: solo están en el juego durante su fiesta. Fuera de ella no cuentan
+-- para nada (como los del otro bando). Discord (JoyToxin, dic 2026): la ruta mandaba
+-- una y otra vez a Khole Jinglepocket (Smokywood Pastures, Stormwind) a por Recipe:
+-- Gingerbread Cookie antes de que empezara el Festival de Invierno
+WP.SEASONS = {
+  -- Feast of Winter Veil: del 15 de diciembre al 2 de enero (hora del reino)
+  winterveil = function(month, day) return (month == 12 and day >= 15) or (month == 1 and day <= 2) end,
+}
+WP.SEASONAL_NPCS = {
+  -- Smokywood Pastures: Recipe: Gingerbread Cookie y Egg Nog, Holiday Spices y Spirits
+  [13420] = "winterveil", -- Penney Copperpinch (Orgrimmar)
+  [13429] = "winterveil", -- Nardstrum Copperpinch (Undercity)
+  [13432] = "winterveil", -- Seersa Copperpinch (Thunder Bluff)
+  [13433] = "winterveil", -- Wulmort Jinglepocket (Ironforge)
+  [13435] = "winterveil", -- Khole Jinglepocket (Stormwind)
+  [216902] = "winterveil", -- Wulmort Jinglepocket (Ironforge, el de Forever)
+}
+
+-- ¿Es la temporada de esta fiesta? Con la fecha del reino (C_DateAndTime); sin ella,
+-- la del reloj del servidor
+function WP.InSeason(season)
+  local test = WP.SEASONS[season]
+  if not test then return true end
+  local month, day
+  local now = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and C_DateAndTime.GetCurrentCalendarTime()
+  if type(now) == "table" and now.month and now.monthDay then
+    month, day = now.month, now.monthDay
+  elseif date then
+    local t = date("*t", GetServerTime and GetServerTime() or time())
+    month, day = t.month, t.day
+  end
+  return month and test(month, day) and true or false
+end
+
+-- Lo que entra en la clave de las cachés que dependen de qué PNJ están: cambia al
+-- empezar o acabar una fiesta
+function WP.SeasonStamp()
+  local out = ""
+  for _, season in ipairs({ "winterveil" }) do out = out .. (WP.InSeason(season) and "1" or "0") end
+  return out
+end
+
 -- Nombre, bando y sitio de un PNJ (mapa y coordenadas 0-1), o nil
 function WP.NPC(npcID)
   if npcs[npcID] ~= nil then return npcs[npcID] or nil end
   local npc = false
   local baked = ES.Data.NPCs and ES.Data.NPCs[npcID]
   if baked then
-    npc = { name = baked[1], side = baked[2] }
+    npc = { name = baked[1], side = baked[2], season = WP.SEASONAL_NPCS[npcID] }
     if baked[3] and baked[3] ~= 0 then
       npc.map, npc.x, npc.y = baked[3], baked[4], baked[5]
     end
@@ -152,7 +194,7 @@ function WP.NPC(npcID)
     if side == "" and area then
       side = CAPITALS[area] or CAPITALS[zones.parentOverride[area] or zones.parent[area]] or ""
     end
-    npc = { name = values[1], side = side }
+    npc = { name = values[1], side = side, season = WP.SEASONAL_NPCS[npcID] }
     local map = area and x and Map(area)
     if map then npc.map, npc.x, npc.y = map, x, y else npc.area = area end
   end
@@ -277,8 +319,10 @@ function WP.Trainers(profKey, level)
   return list
 end
 
+-- De tu bando (o neutral) y en el juego ahora (los de temporada, solo en su fiesta)
 local function Usable(npc)
   local side = npc and npc.side
+  if npc and npc.season and not WP.InSeason(npc.season) then return false end
   return side == "" or (side ~= nil and side == FACTION_CODES[UnitFactionGroup("player")])
 end
 
@@ -604,6 +648,25 @@ function WP.Nearest(npcIDs, anySide)
   return best and best.npcID
 end
 
+-- Dónde llevar a por el botín de unos mobs (una receta de drop): el más cercano de
+-- cualquier bando, porque los mobs son hostiles ("X" en los datos) y WP.Nearest solo
+-- elegía de tu bando: «Show on map» decía «None of your faction known nearby» (Pattern:
+-- Wizardweave Robe, Dark Caster). Sin distancias que comparar, el primero con sitio en el
+-- mapa; si no, el primero que se conoce (WP.Mark dice en qué mazmorra está). Su sitio es
+-- el aparecimiento más cercano al centro de los suyos (Spawn, Data/Sources.lua). Ver
+-- openspec fix-drop-show-on-map
+function WP.NearestMob(npcIDs)
+  local best = WP.Nearest(npcIDs, true)
+  if best then return best end
+  local known
+  for _, npcID in ipairs(npcIDs or {}) do
+    local npc = WP.NPC(npcID)
+    if npc and npc.map then return npcID end
+    known = known or (npc and npcID)
+  end
+  return known or nil
+end
+
 -- PNJ de esta lista con los que tu bando puede tratar
 -- Quién te da una misión (de tu bando: WP.QuestsFor). QuestieDB marca a algunos como de
 -- ningún bando ("X": Taskmaster Fizzule, hostil hasta que lo saludas; Halea, centauro
@@ -667,6 +730,7 @@ function WP.RecipeSource(recipe, prices, noQuests, noLimited, noVendors, noAH)
   -- Se recalcula con otro escaneo, otro bando, el filtro de misiones o cuando Questie pasa a estar disponible
   local key = tostring(prices) .. (UnitFactionGroup("player") or "") .. tostring(WP.Available()) .. tostring(noQuests and true)
     .. tostring(noLimited and true) .. tostring(noVendors and true) .. tostring(noAH and true) .. (ES.repStamp or "")
+    .. WP.SeasonStamp()
   if sourceKey ~= key then sourceCache, sourceKey = {}, key end
   local cached = sourceCache[recipe.scroll]
   if cached then return WP.WithOwned(cached, recipe.scroll) end

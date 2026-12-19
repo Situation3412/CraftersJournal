@@ -225,6 +225,7 @@ local function Need(plan, from, to, z, green)
     local r = id and recipes[id]
     local p = plan.pointChance and plan.pointChance[s] or 1
     local g = green and green(s)
+
     for itemID, q in pairs(plan.pointNeed and plan.pointNeed[s] or {}) do
       local a = Item(itemID)
       a.expected = a.expected + q
@@ -468,7 +469,7 @@ function Planner.Leftover(plan, level, cap, noRestock)
   if noRestock then
     need = {}
     local last = plan.reached or plan.to or level
-    for itemID, n in pairs(Need(plan, level, last, Planner.PHASE_Z, function(s) return GreenPoint(plan, s) end)) do
+    for itemID, n in pairs(Need(plan, level, last, Planner.BuyZ(), function(s) return GreenPoint(plan, s) end)) do
       need[itemID] = n.target
     end
   else
@@ -544,6 +545,22 @@ end
 -- tramo, el siguiente. La lista es viva: lo que falta = lo del tramo - lo que llevas
 ---------------------------------------------------------------------------
 Planner.PHASE_Z = 1 -- colchón: 1 desviación (te llega ~8 de cada 10 veces); 0 = lo esperado
+-- Cuánto se compra (openspec buy-cushion): «segura» con el colchón (PHASE_Z, por defecto)
+-- o «media», lo esperado (menos sobrante, algún viaje más). La lista es viva: si no sube,
+-- pide lo que falta. La ruta y su coste no cambian (ES.db.buyCushion).
+-- Hubo una tercera, «optimista» (una fabricación por punto en amarillo), quitada el
+-- 12/12/2026 (openspec remove-lucky-cushion): en simulaciones doblaba o triplicaba los
+-- viajes a la AH (Sastrería 150-225 por tramos: 11,5 de media frente a 6,2) y no ahorraba
+-- oro (lo gastado menos lo que sobra, igual). Guardada, cuenta como segura
+Planner.BUY_CUSHIONS = { safe = true, mean = true }
+function Planner.BuyCushion()
+  local v = ES.db and ES.db.buyCushion
+  return Planner.BUY_CUSHIONS[v] and v or "safe"
+end
+
+function Planner.BuyZ()
+  return Planner.BuyCushion() == "mean" and 0 or Planner.PHASE_Z
+end
 
 -- Materiales que pide un nivel (las claves de pointNeed)
 local function PointItems(plan, s)
@@ -693,13 +710,9 @@ end
 -- (50: con 20, Linen Bag de 26 a 65 eran 8-9 viajes a la AH. Lo que sobra de una tanda
 -- se gasta en la siguiente del mismo paso: más grande solo arriesga sobrante al final)
 Planner.BATCH_CRAFTS = 50
--- El tamaño de la tanda: el de las opciones (/cj opciones, Lista de compra: ES.db.batchCrafts)
--- o el de por defecto. Más grande, menos viajes a comprar; más pequeña, menos sobrante
-Planner.BATCH_STEPS = { 20, 30, 50, 75, 100, 150 }
-function Planner.BatchCrafts()
-  local v = ES.db and ES.db.batchCrafts
-  return type(v) == "number" and v > 0 and v or Planner.BATCH_CRAFTS
-end
+-- El tamaño de la tanda: fijo (simplify-addon-options, Bruno 18-12: su deslizador en /cj
+-- opciones se quitó; 50 ya estaba ajustado)
+function Planner.BatchCrafts() return Planner.BATCH_CRAFTS end
 
 -- `upTo`: hasta ese nivel y no la tanda (lo que falta para llegar a lo que compraste:
 -- ver Planner.Stocked)
@@ -707,7 +720,7 @@ function Planner.PhaseNeed(plan, level, z, upTo)
   local phase = Planner.Phase(plan, level)
   if not phase then return {}, nil end
   if phase.waitRecipe then return {}, phase end -- (primero la receta: ver Phase)
-  z = z or Planner.PHASE_Z
+  z = z or Planner.BuyZ()
   -- Hasta dónde: el tramo, o en verde la tanda (unas BATCH_CRAFTS fabricaciones)
   local batch -- fabricaciones de la tanda en verde
   phase.batchTo = upTo and upTo < phase.to and upTo or nil
@@ -771,10 +784,10 @@ function Planner.InterTotal(plan, itemID, from, to, z, green)
   for s = from, to - 1 do
     local u = plan.pointUse[s] and plan.pointUse[s][itemID]
     if u then
+      local p = plan.pointChance and plan.pointChance[s] or 1
       local q = (u.craft or 0) + (u.owned or 0)
       if q > 0 then
         owned, crafted = owned + (u.owned or 0), crafted + (u.craft or 0)
-        local p = plan.pointChance and plan.pointChance[s] or 1
         if green and green(s) then varGreen = varGreen + q * q * (1 - p) else var = var + q * q * (1 - p) end
         local id = plan.choice and plan.choice[s]
         local per = id and DirectQty(recipes[id], itemID)
@@ -827,7 +840,7 @@ function Planner.PhaseCraftedNeed(plan, itemID, level)
   local _, phase = Planner.PhaseNeed(plan, level)
   if not phase then return nil end
   if phase.waitRecipe then return 0, phase, 0 end
-  local t, t0 = Planner.CraftedNeedIn(plan, itemID, phase.from, phase.batchTo or phase.to, Planner.PHASE_Z,
+  local t, t0 = Planner.CraftedNeedIn(plan, itemID, phase.from, phase.batchTo or phase.to, Planner.BuyZ(),
     function(s) return GreenPoint(plan, s) end)
   return t, phase, t0
 end
@@ -836,7 +849,7 @@ end
 -- entera (Planner.RouteNeed), para que la fila "Fabrica N×" cuadre con el paño comprado.
 -- Devuelve también lo mismo sin el colchón (lo que piden los pasos)
 function Planner.WholeCraftedNeed(plan, itemID, from, to)
-  return Planner.CraftedNeedIn(plan, itemID, from, to, Planner.PHASE_Z, function(s) return GreenPoint(plan, s) end)
+  return Planner.CraftedNeedIn(plan, itemID, from, to, Planner.BuyZ(), function(s) return GreenPoint(plan, s) end)
 end
 
 ---------------------------------------------------------------------------
@@ -878,6 +891,24 @@ function Planner.SetStocked(profKey, plan, level, to)
   local m = s.stocked
   if m and m.started == lock.started and m.to == to and level >= m.from then return end
   s.stocked = { started = lock.started, from = level, to = to }
+  s.buying = nil
+end
+
+-- Compra en marcha (openspec fix-partial-buy-skip): la ruta te ha mandado a comprar
+-- porque no podías seguir. Mientras dura, no vale "comprado, a fabricar" (PhaseHold):
+-- si no, la primera unidad dejaba fabricar una vez y la fila desaparecía aunque faltaran
+-- más (Bruno: «Compra 4× Runecloth» y con 1 pasó al paso siguiente). Se olvida al
+-- tenerlo todo (SetStocked) o al subir de nivel
+function Planner.Buying(profKey, level)
+  local s, lock = MarkStore(profKey)
+  local b = s and s.buying
+  return (b and lock and b.started == lock.started and b.level == level) and b or nil
+end
+
+function Planner.SetBuying(profKey, level, on)
+  local s, lock = MarkStore(profKey)
+  if not (s and lock) then return end
+  s.buying = on and { started = lock.started, level = level } or nil
 end
 
 ---------------------------------------------------------------------------
@@ -1015,7 +1046,7 @@ function Planner.RouteNeed(profKey, plan, level, opts)
     -- que faltaba para llegar al nivel apuntado: 12 Bolt para un punto y, al llegar,
     -- otra tanda: dos viajes seguidos (Discord, Linen Bag a 55)
     local mark = not preview and Planner.Stocked(profKey, plan, level)
-    local hold = not preview and Planner.PhaseHold(profKey, plan, level)
+    local hold = not preview and not Planner.Buying(profKey, level) and Planner.PhaseHold(profKey, plan, level)
     local need, phase = Planner.PhaseNeed(plan, level)
     if not phase then return out, nil end
     phase.hold = hold or nil
@@ -1040,6 +1071,8 @@ function Planner.RouteNeed(profKey, plan, level, opts)
     -- Lo tienes todo: se apunta hasta dónde llega (y desde ahí, a fabricar)
     if all and not hold and not preview and next(need) then
       Planner.SetStocked(profKey, plan, level, phase.batchTo or phase.to)
+    elseif not all and not hold and not preview and CanCraftStep(plan, level) == false then
+      Planner.SetBuying(profKey, level, true) -- (te manda a comprar: hasta tenerlo todo)
     end
     return out, phase
   end
@@ -1054,7 +1087,7 @@ function Planner.RouteNeed(profKey, plan, level, opts)
   local stop = not (opts and opts.keep) and Planner.WholeStop(plan, level, last, profKey)
   local upTo = stop and math.max(level, stop.from) or last
   local route = not (opts and opts.keep) and ES:RouteLock(profKey)
-  local hold = route and Planner.PhaseHold(profKey, plan, level)
+  local hold = route and not Planner.Buying(profKey, level) and Planner.PhaseHold(profKey, plan, level)
   local mark = hold and Planner.Stocked(profKey, plan, level)
   if mark and mark.to < upTo then hold = false end
   local function Raw(itemID) return ES.HaveForShopping and ES:HaveForShopping(itemID) or ES:ItemCount(itemID) or 0 end
@@ -1067,7 +1100,7 @@ function Planner.RouteNeed(profKey, plan, level, opts)
   -- Inventario al acabar
   local whole = {}
   local made = route and not hold and MadeNeed(plan, level, upTo) or {}
-  local need = upTo > level and Need(plan, level, upTo, Planner.PHASE_Z, function(s) return GreenPoint(plan, s) end) or {}
+  local need = upTo > level and Need(plan, level, upTo, Planner.BuyZ(), function(s) return GreenPoint(plan, s) end) or {}
   for itemID, n in pairs(need) do
     whole[itemID] = { target = n.target, expected = n.expected, base = n.base, made = made[itemID] }
   end
@@ -1086,6 +1119,8 @@ function Planner.RouteNeed(profKey, plan, level, opts)
   Planner.AddRouteScrolls(plan, level, upTo, out)
   if route and any and all and not hold then
     Planner.SetStocked(profKey, plan, level, upTo)
+  elseif route and any and not all and not hold and CanCraftStep(plan, level) == false then
+    Planner.SetBuying(profKey, level, true) -- (te manda a comprar: hasta tenerlo todo)
   end
   -- (y hasta dónde compra, si una receta por conseguir lo para: el título de la lista; y
   -- el paso de esa receta, para que Materiales diga por qué no pide lo de después)
@@ -1132,7 +1167,7 @@ function Planner.Conversions(plan, level)
       -- con el del colchón también es material de la ruta. Sin él, al fundir las 337
       -- Mithril Ore compradas solo contaban 268 barras y la compra volvía a pedir 69
       -- de mineral, cada vez (CurseForge, Big Black Mace)
-      local rem = level and last and Planner.CraftedNeedIn(plan, c.itemID, level, last, Planner.PHASE_Z, Green, true)
+      local rem = level and last and Planner.CraftedNeedIn(plan, c.itemID, level, last, Planner.BuyZ(), Green, true)
       cap[c.itemID] = rem or c.quantity
     end
   end
@@ -1217,10 +1252,9 @@ local MAX_CRAFT_DEPTH = 3
 local EPS = 1e-6
 
 -- Probabilidad clásica de subir punto. Naranja es el 100% y gris no da puntos.
--- SKILL_BONUS (Working Overtime) está a 0: las rutas no lo cuentan hasta que se sepa
--- cómo lo aplica el juego (ver ES.COUNT_OVERTIME en Core.lua). Si se activa, aquí
--- multiplica (×1,16 con 4 rangos): sumado, al final del verde un 3% pasaba a 19% y la
--- ruta pedía menos de la mitad de las fabricaciones (CurseForge: "casi el triple")
+-- SKILL_BONUS (Working Overtime, ES:UpdateSkillUpBonus en Core.lua) multiplica
+-- (×1,16 con 4 rangos), como lo mide SkillUp Forever #741: sumado, al final del verde
+-- un 3% pasaba a 19% y la ruta pedía menos de la mitad de las fabricaciones
 Planner.SKILL_BONUS = 0
 function Planner.Chance(t, skill)
   local yellow, grey = t[2], t[4]
@@ -1242,6 +1276,32 @@ Planner.GREEN_RISK = 0.5
 -- recipes"; "Menos fabricaciones" apenas las quitaba en niveles altos. Con 20 sale lo
 -- mismo que con 100 en las rutas 1-300
 Planner.NO_GREEN_RISK = 20
+-- A cuánto se cuenta cada fabricación de más por mala suerte: lo que cuesta de verdad,
+-- sus materiales menos lo que se saca al vendedor (`value`), como enseña la ruta. Antes,
+-- solo los materiales: Wizardweave Robe a ~3g en vez de 1g 11s neto, y en Sastrería
+-- 291-295 ganaba una ruta 6g más cara (Bruno; openspec green-risk-net). Con «Recetas en
+-- verde» apagado, los materiales: ahí el recargo es para evitarlas, y una receta que se
+-- vende casi por lo que cuesta dejaría de evitarse
+Planner.GREEN_RISK_NET = true
+-- reused: lo que fabrica la receta lo gasta la ruta después (Bolt of Mageweave para las
+-- Black Mageweave Leggings): una fabricación de más por mala suerte no se pierde ni es
+-- tiempo de más, es una de las que se harían luego. Cuesta solo lo que el material
+-- vale menos para la ruta (`value`, a lo que costaría conseguirlo), nada si vale lo mismo.
+-- Antes contaba como perdida y la ruta dejaba los bolts para después, ya en gris
+-- (jugador de Forever 2026-12-17: «89 Bolt of Mageweave a 170», que hasta 150 daban
+-- puntos; openspec route-intermediate-points)
+function Planner.RiskUnit(cost, value, crafts, opts, reused)
+  crafts = math.max(1e-9, crafts or 1)
+  if not Planner.GREEN_RISK_NET or (opts and opts.noGreen) then return cost / crafts end
+  if reused then return math.max(0, (cost - (value or 0)) / crafts) end
+  -- (y cada una de más cuesta su tiempo: RISK_CRAFT_COST; nunca más que antes, solo los
+  -- materiales. Con el coste neto a secas, en las recetas baratas que se venden casi por
+  -- lo que cuestan el recargo desaparecía y las rutas se llenaban de verdes: Ingeniería
+  -- 1-300 pasaba de 469 a 763 fabricaciones por 8 g)
+  local gross = cost / crafts
+  return math.min(gross, math.max(0, (cost - (value or 0)) / crafts) + Planner.RISK_CRAFT_COST)
+end
+Planner.RISK_CRAFT_COST = 2000 -- 20s por fabricación de más
 function Planner.GreenRisk(t, skill, chance, opts)
   if not (t and t[3]) or skill < t[3] or not chance or chance <= 0 or chance >= 1 then return 0 end
   local k = opts and opts.noGreen and Planner.NO_GREEN_RISK or Planner.GREEN_RISK
@@ -1674,6 +1734,67 @@ local function Annotate(data)
   data._annotated = true
 end
 Planner.Annotate = Annotate
+
+-- Recetas de otras profesiones (y de la fundición de Minería) que el personaje sabe y
+-- fabrican algo que usa `profKey`: un minero que sube Herrería funde el mineral en vez
+-- de comprar las barras (CurseForge: "76 Mithril Ore that could be smelted"). También lo
+-- que piden esas recetas (Iron Bar para Smelt Steel). Solo las que ya sabes: la ruta no
+-- propone aprender recetas de otra profesión. `keys`: las tablas de ES.Data con recetas
+-- (ES:RecipeDataKeys); `has(key, data)`: si el personaje tiene esa profesión.
+-- { producers = { [objeto] = { receta, ... } }, recipes = { [receta] = r },
+--   prof = { [receta] = clave de su profesión }, stamp = "ids sabidas" }
+-- La usan el addon (ES:ForeignProducers, con caché) y el motor de la web (tools/engine/host.lua,
+-- con las recetas sabidas del código exportado: export-route-parity)
+function Planner.ForeignProducers(profKey, keys, has)
+  local data = ES.Data[profKey]
+  local byItem, profOf, any = {}, {}, false
+  for _, key in ipairs(keys) do
+    local d = ES.Data[key]
+    if key ~= profKey and d and d.recipes and has(key, d) then
+      Annotate(d)
+      for id, r in pairs(d.recipes) do
+        if r.out and r.r and #r.r > 0 and ES:IsRecipeKnown(id) then
+          local list = byItem[r.out[1]] or {}
+          list[#list + 1] = id
+          byItem[r.out[1]] = list
+          profOf[id] = key
+          any = true
+        end
+      end
+    end
+  end
+  local out = { producers = {}, recipes = {}, prof = {}, stamp = "" }
+  if any and data and data.recipes then
+    -- Lo que usa la profesión y, hacia abajo, lo que usan las recetas que lo fabrican
+    local need, queue = {}, {}
+    local function Need(itemID)
+      if not need[itemID] then need[itemID] = true queue[#queue + 1] = itemID end
+    end
+    for _, r in pairs(data.recipes) do
+      for _, rq in ipairs(r.r or {}) do Need(rq[1]) end
+    end
+    local ids = {}
+    local i = 1
+    while queue[i] do
+      local itemID = queue[i]
+      i = i + 1
+      local list = byItem[itemID]
+      if list then
+        table.sort(list)
+        out.producers[itemID] = list
+        for _, id in ipairs(list) do
+          local r = ES.Data[profOf[id]].recipes[id]
+          out.recipes[id], out.prof[id] = r, profOf[id]
+          ids[#ids + 1] = id
+          for _, rq in ipairs(r.r) do Need(rq[1]) end
+        end
+      end
+    end
+    table.sort(ids)
+    out.stamp = table.concat(ids, ",")
+  end
+  return out
+end
 
 -- Nivel que pide la estación de la receta (recipe.station: Sewing Machine, que se pone
 -- con Peletería 300), o nil si no pide ninguna
@@ -2325,6 +2446,21 @@ end
 
 Planner.RecipeCost = RecipeCost -- coste de N fabricaciones subiendo por la escalera (Earn.lua)
 
+-- Coste de una fabricación con los materiales que se pueden conseguir, cuando a alguno
+-- le falta el precio (RecipeCost da nil con uno solo). Solo para la ficha de Recetas
+-- (openspec recipe-card-partial-cost): el beneficio, Ganar dinero y las rutas siguen
+-- sin contar una receta sin precio completo. Devuelve coste, materiales (los sin
+-- precio con missing = true) y cuántos faltan
+function Planner.PartialCost(ctx, recipe)
+  local total, reagents, missing = 0, {}, 0
+  for _, rq in ipairs(recipe.r or {}) do
+    local cost = Acquire(ctx, rq[1], rq[2], 0, {}, {}, {})
+    if cost then total = total + cost else missing = missing + 1 end
+    reagents[#reagents + 1] = { item = rq[1], qty = rq[2], cost = cost, missing = not cost or nil }
+  end
+  return total, reagents, missing
+end
+
 -- Cómo se puede vender lo que fabrica una receta (precios por unidad).
 -- No se puede saber cuánto se vende en la AH (el juego no lo dice), así que el
 -- plan valora lo fabricado a precio de vendedor, que es seguro. La AH queda
@@ -2510,6 +2646,17 @@ local function RecipeWeight(opts, recipeID)
 end
 Planner.RecipeWeight = RecipeWeight
 
+-- Cuántos de `itemID` fabrica la ruta como preparación desde el nivel `level` (lo que se
+-- compra no: la lista de la compra no dice para qué nivel es):
+-- lo que unas fabricaciones de más en un paso anterior ahorrarían (ver RiskUnit)
+local function LaterUse(plan, itemID, level)
+  local n = 0
+  for _, c in ipairs(plan.crafted or {}) do
+    if c.itemID == itemID and (c.from or level) >= level then n = n + c.quantity end
+  end
+  return n
+end
+
 -- memo (PlanGPS): { [plan] = puntuación sin lo de tus bolsas }, para no rehacerla en
 -- cada comparación del mismo cálculo (lo de tus bolsas se cuenta siempre de nuevo)
 function Planner.RouteScore(plan, memo)
@@ -2534,7 +2681,14 @@ function Planner.RouteScore(plan, memo)
       local p = plan.pointChance and plan.pointChance[s]
       risk = risk + Planner.GreenRisk(st.recipe and st.recipe.t, s, p, opts)
     end
-    if risk > 0 then score = score + risk * (math.max(0, st.unitCost) + RecipeWeight(opts, st.id)) end
+    if risk > 0 then
+      -- (lo que la ruta fabrica o compra después de esta misma cosa: las de más por
+      -- mala suerte serían de esas, ver RiskUnit)
+      local out = st.recipe and st.recipe.out
+      local reused = out and LaterUse(plan, out[1], st.to) >= risk * out[2]
+      local unit = Planner.RiskUnit(math.max(0, st.unitCost), reused and st.unitCost or st.unitValue or 0, 1, opts, reused)
+      score = score + risk * (unit + RecipeWeight(opts, st.id))
+    end
   end
   for _, c in ipairs(plan.crafted or {}) do crafts = crafts + c.quantity end
   score = score + CW * crafts + GPS_STEP_COST * math.max(0, #plan.steps - 1)
@@ -2604,7 +2758,8 @@ local function PointCost(ctx, rc, s)
         end
         -- En verde, algo de mala suerte (como en Plan: Planner.GreenRisk)
         local risk = Planner.GreenRisk(rc.r.t, s, chance, ctx.opts)
-        if risk > 0 then net, crafts = net + cost / crafts * risk, crafts + risk end
+        -- (lo que la ruta necesita después: las de más no se pierden, ver RiskUnit)
+        if risk > 0 then net, crafts = net + Planner.RiskUnit(cost, value, crafts, ctx.opts, need ~= nil) * risk, crafts + risk end
         v = { net / (1 + g), crafts / (1 + g) }
       end
     end
@@ -3271,6 +3426,36 @@ function Planner.PlanGPS(data, opts)
     return found
   end
   if IngredientFirst() then Polish() end
+  -- Lo mismo con lo que la ruta fabrica como preparación cuando ya está en gris (89 Bolt
+  -- of Mageweave a 170 para las Black Mageweave Leggings): un paso de su receta en su
+  -- tramo de color, antes, da esos puntos con fabricaciones que se harían igual
+  -- (openspec route-intermediate-points; jugador de Forever 2026-12-17). Se corta donde
+  -- la receta cambia de color o donde se fabricaba
+  local function PrepFirst()
+    local found = false
+    for _, c in ipairs(best.crafted or {}) do
+      local r = c.recipe
+      local rid = r and r.id
+      local learn = rid and data.recipes[rid] == r and not c.prof and not r.intermediate and not r.conversion
+        and Planner.LearnSkill(r, opts)
+      if learn then
+        local from = math.max(learn, opts.from)
+        local last = math.min(r.t[4], c.from or r.t[4], opts.to)
+        local cuts = {}
+        for _, cut in ipairs({ r.t[2], r.t[3], math.floor((r.t[3] + r.t[4]) / 2), r.t[4] }) do
+          local to = math.min(cut, last)
+          if to > from and not cuts[to] and best.choice[from] ~= rid then
+            cuts[to] = true
+            local choice = Copy(best.choice)
+            for lvl = from, to - 1 do choice[lvl] = rid end
+            if Try(choice, best.ctx.via) then found = true end
+          end
+        end
+      end
+    end
+    return found
+  end
+  PrepFirst() -- (sin Polish después: en las pruebas no mejoraba nada y doblaba los recorridos de Alquimia)
   -- (lo que sigue son arreglos para que la ruta se pueda seguir: pocos recorridos, sin tope)
   capped = false
 
@@ -3676,7 +3861,7 @@ function Planner:Plan(data, opts)
             local score = net + (opts.craftCost or 0) * crafts
             -- En verde, algo de mala suerte (solo al elegir: Planner.GreenRisk)
             local risk = Planner.GreenRisk(r.t, s, chance, opts)
-            if risk > 0 then score = score + (cost / crafts + (opts.craftCost or 0)) * risk end
+            if risk > 0 then score = score + (Planner.RiskUnit(cost, value, crafts, opts) + (opts.craftCost or 0)) * risk end
             local span = math.max(1, math.min(r.t[4], opts.to) - s)
             local feeSpan
             if inf.learnCost > 0 and not learned[id] then
@@ -4278,7 +4463,8 @@ end
 ---------------------------------------------------------------------------
 -- opts.all: todas las recetas (también las que no puedes conseguir ahora y las
 -- que no fabrican objeto, como los encantamientos), para la Colección. opts.noStations:
--- sin las que piden estación (Ganar dinero)
+-- sin las que piden estación (Ganar dinero); opts.keepStation(r, id): las que, aun
+-- pidiendo estación, sí se listan
 function Planner:RecipeMarket(data, opts)
   local o = { from = 1, to = 300, includeScrolls = false, ignoreSupply = true,
     hours = opts.hours, neutral = opts.neutral, sourcedScrolls = opts.sourcedScrolls, noQuests = opts.noQuests,
@@ -4293,12 +4479,15 @@ function Planner:RecipeMarket(data, opts)
     -- un sitio fijo (ver NeedsStation; Discord: proponía recetas de cocina que piden una
     -- estación cara). La Colección sí las lista
     if (r.out or opts.all) and not r.conversion and not r.intermediate
-        and not (opts.noStations and Planner.NeedsStation(r, id)) then
+        and not (opts.noStations and Planner.NeedsStation(r, id)
+          and not (opts.keepStation and opts.keepStation(r, id))) then
       local learnCost, learnSource = Planner.LearnCost(ctx, r)
       local basic = learnSource == nil and Planner.LearnSkill(r, o) ~= nil
       -- opts.anySource: también las de fuente desconocida (vista Recetas: que el buscador las encuentre)
       if OBTAINABLE[learnSource] or basic or opts.all or opts.anySource then
         local cost, reagents = RecipeCost(ctx, r, 1, {})
+        local partial, partialReagents, missing -- (sin precio completo: el de los materiales que lo tienen, para la ficha)
+        if not cost then partial, partialReagents, missing = Planner.PartialCost(ctx, r) end
         local itemID, qty = r.out and r.out[1], r.out and r.out[2] or 1
         local ah = itemID and ctx.prices[itemID]
         local vendor = itemID and ES:VendorSellPrice(itemID)
@@ -4306,6 +4495,7 @@ function Planner:RecipeMarket(data, opts)
         local deposit, cut = Planner.AuctionCosts(vendor or 0, o)
         local e = {
           id = id, recipe = r, itemID = itemID, qty = qty, cost = cost, reagents = reagents,
+          partialCost = partial, partialReagents = partialReagents, missingPrices = missing,
           learn = basic and 1 or select(2, Fee(r)) or 1, learnCost = learnCost or 0, learnSource = learnSource or (basic and "basic" or "unknown"),
           vendor = vendor or 0, deposit = deposit, cut = cut,
           ahMin = ah and ah.minUnit, ahMedian = ah and (ah.median or ah.minUnit),

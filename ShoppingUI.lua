@@ -9,16 +9,17 @@ local GREEN, GREY, ORANGE = "|cff40ff40", "|cff999999", "|cffff9933"
 
 local selected -- el material cuya compra se abrió el último
 
-local function Buy(itemID, left, unit)
+-- (max: hasta cuánto pagar, solo lo del lote de Ganar dinero: Earn.PayUpTo)
+local function Buy(itemID, left, unit, max)
   if not (itemID and ES:IsAuctionHouseOpen()) then return end
   selected = itemID
-  ES:OpenAuctionBuy(itemID, left, unit)
+  ES:OpenAuctionBuy(itemID, left, unit, max)
   ES:RenderShopping()
 end
 
 function ES:ShoppingBuyNext()
-  local itemID, left, unit = ES.Shopping.NextToBuy(ES.Shopping.Status(), selected)
-  Buy(itemID, left, unit)
+  local itemID, left, unit, max = ES.Shopping.NextToBuy(ES.Shopping.Status(), selected)
+  Buy(itemID, left, unit, max)
   return itemID
 end
 
@@ -181,7 +182,11 @@ local function BuildLines(st, ahOpen)
     for _, e in ipairs(s.items) do
       local it = e.it
       local name, texture = ES.UI.ItemLabel(it.itemID, L["Objeto "] .. it.itemID)
-      local where = it.source == "ah" and string.format(L["AH ~%s/u"], ES.Money(it.unit or 0)) or string.format(L["vendedor %s/u"], ES.Money(it.unit or 0))
+      -- (lo que falta de la AH, al precio del último escaneo si es más nuevo que la lista:
+      -- e.unit, Shopping.CurrentUnit; en naranja si lo barato de la lista ya no está)
+      local unit = e.unit or it.unit or 0
+      local where = it.source == "ah" and string.format(L["AH ~%s/u"], ES.Money(math.floor(unit + 0.5))) or string.format(L["vendedor %s/u"], ES.Money(it.unit or 0))
+      if it.source == "ah" and e.stale then where = ORANGE .. where .. "|r" end
       local line = { icon = texture or 134400, item = it.itemID, current = it.itemID == selected and e.left > 0,
         source = it.source == "vendor" and "vendor" or "ah" }
       -- (la lista de una ruta empezada se calcula sola: no se quitan materiales a mano)
@@ -225,23 +230,30 @@ local function BuildLines(st, ahOpen)
       else
         line.title = string.format("%d× %s", e.left, name or "")
         line.sub = where .. (e.bought > 0 and (ES.SEP .. have) or "")
-        -- Lo barato de cuando se hizo la lista ya no está (Shopping.StalePrice)
-        if e.stale then
-          line.sub = line.sub .. ES.SEP .. ORANGE .. string.format(L["ahora ~%s/u"], ES.Money(math.floor(e.stale + 0.5))) .. "|r"
-        end
         -- Abierta su compra: cuántas hay baratas ahora
         local t = it.source == "ah" and it.itemID == selected and ES.CommodityTiers and ES:CommodityTiers(it.itemID, it.unit)
         if t and t.next and t.cheap < e.left then
           line.sub = line.sub .. ES.SEP .. ORANGE .. string.format(L["solo %d baratas; luego %s/u"], t.cheap, ES.Money(t.next)) .. "|r"
         end
-        line.stale = e.stale -- (pruebas)
-        line.value = Signed(e.left * (it.unit or 0))
+        line.stale, line.unit = e.stale, unit -- (pruebas)
+        line.value = Signed(e.left * unit)
         if it.source == "ah" then
-          line.onClick = function() Buy(it.itemID, e.left, it.unit) end
+          line.onClick = function() Buy(it.itemID, e.left, it.unit, it.max) end
+          line.payUpTo = it.max -- (pruebas)
           line.tooltip = function(row)
             GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
             GameTooltip:SetHyperlink("item:" .. it.itemID)
             HaveLines()
+            -- (lote de Ganar dinero: por encima de esto la línea ya no llega al mínimo)
+            if it.max then
+              GameTooltip:AddLine(string.format(L["Paga hasta %s/u"], ES.Money(it.max)), 1, 0.82, 0)
+            end
+            -- (el precio de la fila es el del último escaneo, no el de cuando se hizo la lista)
+            if e.repriced and not e.stale and math.floor(unit + 0.5) ~= math.floor((it.unit or 0) + 0.5) then
+              GameTooltip:AddLine(" ")
+              GameTooltip:AddLine(string.format(L["Precio de tu último escaneo. Cuando se hizo la lista: %s/u."],
+                ES.Money(math.floor((it.unit or 0) + 0.5))), 0.8, 0.8, 0.8, true)
+            end
             if e.stale then
               GameTooltip:AddLine(" ")
               GameTooltip:AddLine(string.format(list.live and not list.batch
@@ -324,6 +336,7 @@ function ES:RenderShopping()
   page.status:SetText(ahOpen and (GREY .. L["Clic en un material de la AH: abre su compra con la cantidad puesta (solo las baratas). Confirmas tú con Comprar ahora.|r"])
     or (ORANGE .. L["Abre la Casa de Subastas para comprar desde aquí.|r"]))
   page.empty:SetText(#lines == 0 and L["La lista está vacía. Añade materiales con el botón \"Añadir a la lista de compra\" de una ruta (vista Materiales), de Ganar dinero o de la calculadora."] or "")
+  page.lines = lines -- (pruebas)
   ES.UI.RenderLines(page, lines)
 end
 

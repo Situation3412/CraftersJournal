@@ -422,10 +422,12 @@ function Market.AddFairToTooltip(fp)
   end
 end
 
--- Precio al que anunciar: 1 cobre menos que la más barata; si está inflado, el realista
+-- Precio al que anunciar: igual que la más barata, nunca 1 cobre por debajo (Discord
+-- 15-12: «anunciar a -1c por defecto hunde los precios de la AH»); si está inflado, el
+-- realista
 function Market.ListPrice(fp)
   if not fp then return nil end
-  return fp.inflated and fp.price or math.max(1, fp.price - 1)
+  return math.max(1, math.floor(fp.price))
 end
 
 ---------------------------------------------------------------------------
@@ -468,11 +470,14 @@ local tsmMemo = {} -- itemID -> datos o false (los de TSM cambian al entrar, no 
 ES.MemPart("demanda de TSM", function() return tsmMemo end)
 function Market.ClearTSM() tsmMemo = {} end
 
--- ¿Se puede preguntar a TSM? (instalado y la opción puesta)
-function Market.TSMOn()
+-- ¿Está TSM con su API?
+function Market.TSMInstalled()
   return TSM_API ~= nil and type(TSM_API.GetCustomPriceValue) == "function"
-    and not (ES.db and ES.db.noTsmDemand)
 end
+
+-- ¿Se puede preguntar a TSM? Si está instalado, siempre (simplify-addon-options, Bruno
+-- 18-12: la opción «Usar la demanda de TSM» se quitó; con TSM nadie la apagaba)
+function Market.TSMOn() return Market.TSMInstalled() end
 
 local function TSMValue(source, itemID)
   local ok, v = pcall(TSM_API.GetCustomPriceValue, source, "i:" .. itemID)
@@ -632,14 +637,22 @@ end
 -- ventana del vendedor): no se guardan en tus escaneos, no cuentan para el historial
 -- ni para las señales de mercado (ese addon da un número, sin cantidades). Si el addon
 -- no está o cambia su API, nil (pcall) y todo sigue como sin él.
--- Desactivable: ES.db.noAddonPrices (Options.lua)
+-- Siempre que estén (simplify-addon-options: la opción «Usar los precios de Auctionator o
+-- TSM» se quitó)
 ---------------------------------------------------------------------------
 local CALLER = "CraftersJournal"
 local ADDON_PRICE_MAX_DAYS = 3 -- Auctionator: más viejo que esto no se usa
 
+-- ¿Hay de dónde sacar esos precios? Auctionator (en el modo de escaneo Auctionator) o TSM
+function Market.AddonPricesAvailable()
+  local atr = ES.Scanner.UsesAuctionator() and Auctionator and Auctionator.API and Auctionator.API.v1
+  if atr and atr.GetAuctionPriceByItemID then return true end
+  return TSM_API ~= nil and TSM_API.GetCustomPriceValue ~= nil
+end
+
 -- { price, source = "Auctionator" | "TSM", age (días, si se sabe) } o nil
 function Market:AddonPrice(itemID)
-  if not itemID or (ES.db and ES.db.noAddonPrices) then return nil end
+  if not itemID then return nil end
   -- (en modo Crafter's Journal, nada de Auctionator: ES.Scanner.UsesAuctionator)
   local atr = ES.Scanner.UsesAuctionator() and Auctionator and Auctionator.API and Auctionator.API.v1
   if atr and atr.GetAuctionPriceByItemID then
@@ -662,4 +675,43 @@ function Market:AddonPrice(itemID)
     end
   end
   return nil
+end
+---------------------------------------------------------------------------
+-- Precio de 24 h (openspec realistic-earn-sale-price, D1). Ganar dinero ya no cuenta con
+-- el mínimo de ahora: cuenta con el precio al que el objeto se suele vender en un día
+-- (anunciar y esperar), sin guerras de undercut. Discord (12-12): 17g proyectados que se
+-- quedaron en menos de 5g retirando y volviendo a anunciar hasta el precio de siempre.
+-- Precio habitual, de la primera fuente que haya:
+--   "tsm":     venta media de la región según TSM (DBRegionSaleAvg: lo que SE VENDE)
+--   "history": mediana de los mínimos de cada día de tus escaneos (ReferencePrice)
+--   "none":    nada (escaneo de un día): el mínimo de ahora, avisando de «pocos datos»
+-- P24 = el mínimo de ahora (−1 cobre), salvo que pase de P24_BAND veces el habitual:
+-- entonces, el habitual. Nunca por encima del mínimo de ahora (nadie compra la tuya
+-- habiendo una más barata); si el mínimo está por debajo del habitual, se iguala.
+-- Antes el habitual solo entraba por encima de 1,5 veces (Market.INFLATED): un 40% por
+-- encima de lo de siempre se contaba entero
+---------------------------------------------------------------------------
+Market.P24_BAND = 1.05
+
+-- Precio habitual de un objeto y de dónde sale, o nil
+function Market:UsualPrice(itemID)
+  local d = self:TSMDemand(itemID)
+  if d and d.avg and d.avg > 0 then return d.avg, "tsm" end
+  local ref = self:ReferencePrice(itemID)
+  if ref and ref > 0 then return ref, "history" end
+  return nil, "none"
+end
+
+-- { price (al que anunciar, por unidad), usual, source, current, cut (true: recortado al
+-- habitual) } con el mínimo de ahora `currentMin`, o nil sin él
+function Market:P24(itemID, currentMin)
+  if not currentMin or currentMin <= 0 then return nil end
+  local usual, source = self:UsualPrice(itemID)
+  local res = { current = currentMin, usual = usual, source = source }
+  if usual and currentMin > usual * Market.P24_BAND then
+    res.price, res.cut = math.max(1, math.floor(usual + 0.5)), true
+  else
+    res.price = math.max(1, math.floor(currentMin)) -- (igualar: sin rebajar 1 cobre)
+  end
+  return res
 end
