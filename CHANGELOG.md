@@ -1,5 +1,9 @@
 # Crafter's Journal
 
+## 0.79.1
+
+- **Shopping list: materials with no price.** A material with no Auction House price now says "no price" with an orange "?" instead of 0c, and the total tells you how many materials it leaves out.
+
 ## 0.79.0
 
 - **New Farming tab.** Press "Let's farm!" and a small panel records your farming session: mob loot, mining, herbalism, skinning, fishing, pickpocketing, chests and money, with the value of everything at the addon's prices and your gold per hour. The first time you open the tab the panel opens by itself with a hint on where to start, and its "?" explains how it works. A bar shows how many minutes are left until the session reaches a full hour. "My farms" lists your zones and activities with their time and gold per hour, and your saved sessions (you can delete them). A notice when you enter a farming zone can be turned off in /cj options. Until you open it for the first time, its tab carries a NEW label and a bubble next to it points it out. Containers you loot while farming (Mithril Bound Trunk, clams, crates) count for what they hold on average, not 0: their tooltip shows what they usually hold. While you farm, the panel (also with /cj farm) shows your gold per hour, mobs killed, items and total. It works inside dungeons too, where it also counts your resets and instances in the last hour. Each spot shows mobs killed per hour, and its map marks where you killed in each run.
