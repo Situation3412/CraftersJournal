@@ -1385,6 +1385,32 @@ test("precio viejo: un poco más caro o sin escaneo nuevo no avisa; en una lista
   expect(ItemsOf(ES.Shopping.Status(), "calc")[STRIDER_MEAT].stale, "lista guardada con lo barato vendido")
 end, { state = "scan" })
 
+-- Discord 19-12: «my shopping list always says 0c each». Sin precio al hacer la lista y sin
+-- él en el último escaneo, cada fila decía «AH ~0c/u» y 0c: parecía gratis. Ahora «sin
+-- precio», «?» en vez de 0c y « + N sin precio» junto a lo que falta
+test("material sin precio en la lista ni en el escaneo: dice «sin precio», no 0c", function()
+  local DREAMFOIL = 13463
+  ES.db.scans[ES:RealmKey()].items[DREAMFOIL] = nil
+  ES.Shopping.Add("calc", "elixir", {
+    { itemID = DREAMFOIL, quantity = 20, source = "ah" },              -- (sin precio)
+    { itemID = STRIDER_MEAT, quantity = 5, unit = 21, source = "ah" }, -- (con precio)
+  })
+  NOW = NOW + 60
+  ES.db.scans[ES:RealmKey()].time = NOW -- (un escaneo más nuevo que la lista, y sin Dreamfoil)
+  local st = ES.Shopping.Status()
+  local items = ItemsOf(st, "calc")
+  expect(items[DREAMFOIL].noPrice, "Dreamfoil sin precio no se marca como tal")
+  expect(not items[STRIDER_MEAT].noPrice, "Strider Meat tiene precio y sale como sin precio")
+  expect_eq(st.noPrice, 1, "materiales sin precio")
+  expect_eq(st.bySource.ah.noPrice, 1, "materiales de la AH sin precio")
+  OpenPage("shopping")
+  local text = AllText()
+  local zero = string.format(ES.L["AH ~%s/u"], ES.Money(0))
+  expect(not text:find(zero, 1, true), "la pestaña dice «%s»", zero)
+  expect(text:find(ES.L["sin precio"], 1, true), "la pestaña no dice «%s»", ES.L["sin precio"])
+  expect(text:find(string.format(ES.L[" + %d sin precio"], 1), 1, true), "lo que falta no dice que hay 1 sin precio")
+end, { state = "scan" })
+
 -- openspec fix-shopping-current-prices. Bruno: lista de la Calculadora (Gloves of Spell
 -- Mastery) con «4× Mooncloth · AH ~38g 87s/u» y la Mooncloth a 41g 50s en la AH, con su
 -- escaneo de hacía 3 min. La lista guardaba el precio de cuando se hizo y solo avisaba

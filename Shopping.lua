@@ -410,16 +410,24 @@ function Shopping.Status()
         local u, fromScan = Shopping.CurrentUnit(it.itemID, missing, it.unit, list.pricesTime or list.t)
         e.unit = u or 0
         e.repriced = fromScan or nil
+        -- (Discord 19-12: «my shopping list always says 0c each». Ni la lista ni el último
+        -- escaneo tienen precio: «sin precio», no 0c, que parece gratis y esconde el fallo)
+        if e.unit <= 0 then e.noPrice = true end
       end
       s.total = s.total + 1
+      local src = res.bySource[it.source == "vendor" and "vendor" or "ah"]
+      if e.noPrice then
+        s.noPrice = (s.noPrice or 0) + 1
+        src.noPrice = (src.noPrice or 0) + 1
+      end
       if missing == 0 then s.done = s.done + 1 else s.cost = s.cost + missing * e.unit end
       -- (y por dónde se compra: el panel de la AH solo cuenta lo de la AH)
-      local src = res.bySource[it.source == "vendor" and "vendor" or "ah"]
       src.total = src.total + 1
       if missing == 0 then src.done = src.done + 1 else src.cost = src.cost + missing * e.unit end
     end
     res.lists[#res.lists + 1] = s
     res.done, res.total, res.cost = res.done + s.done, res.total + s.total, res.cost + s.cost
+    if s.noPrice then res.noPrice = (res.noPrice or 0) + s.noPrice end
   end
   -- Rutas por tramos: su lista viva va primero y la guardada de la ruta entera no sale
   local phased = {}

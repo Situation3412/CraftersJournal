@@ -7,6 +7,12 @@ local L = ES.L
 
 local GREEN, GREY, ORANGE = "|cff40ff40", "|cff999999", "|cffff9933"
 
+-- « + 2 sin precio» detrás de «te falta ~X» si hay materiales sin precio (no cuentan en X)
+local function NoPriceText(t)
+  local n = t and t.noPrice or 0
+  return n > 0 and (ORANGE .. string.format(L[" + %d sin precio"], n) .. "|r") or ""
+end
+
 local selected -- el material cuya compra se abrió el último
 
 -- (max: hasta cuánto pagar, solo lo del lote de Ganar dinero: Earn.PayUpTo)
@@ -187,6 +193,8 @@ local function BuildLines(st, ahOpen)
       local unit = e.unit or it.unit or 0
       local where = it.source == "ah" and string.format(L["AH ~%s/u"], ES.Money(math.floor(unit + 0.5))) or string.format(L["vendedor %s/u"], ES.Money(it.unit or 0))
       if it.source == "ah" and e.stale then where = ORANGE .. where .. "|r" end
+      -- (sin precio en la lista ni en el último escaneo: «AH · sin precio», no «AH ~0c/u»)
+      if e.noPrice then where = ORANGE .. L["AH"] .. ES.SEP .. L["sin precio"] .. "|r" end
       local line = { icon = texture or 134400, item = it.itemID, current = it.itemID == selected and e.left > 0,
         source = it.source == "vendor" and "vendor" or "ah" }
       -- (la lista de una ruta empezada se calcula sola: no se quitan materiales a mano)
@@ -236,7 +244,8 @@ local function BuildLines(st, ahOpen)
           line.sub = line.sub .. ES.SEP .. ORANGE .. string.format(L["solo %d baratas; luego %s/u"], t.cheap, ES.Money(t.next)) .. "|r"
         end
         line.stale, line.unit = e.stale, unit -- (pruebas)
-        line.value = Signed(e.left * unit)
+        line.value = e.noPrice and (ORANGE .. "?|r") or Signed(e.left * unit)
+        line.noPrice = e.noPrice -- (pruebas)
         if it.source == "ah" then
           line.onClick = function() Buy(it.itemID, e.left, it.unit, it.max) end
           line.payUpTo = it.max -- (pruebas)
@@ -327,7 +336,8 @@ function ES:RenderShopping()
   page.freshPhases = fresh -- (vistas: al cerrar la página dejan de ser nuevas, OnHide)
 
   page.subtitle:SetText(L["Añade materiales desde una ruta (vista Materiales), Ganar dinero o la calculadora."])
-  page.progressText:SetText(st.total > 0 and string.format(L["%d de %d materiales comprados · te falta ~%s"], st.done, st.total, ES.Money(st.cost)) or "")
+  page.progressText:SetText(st.total > 0 and (string.format(L["%d de %d materiales comprados · te falta ~%s"], st.done, st.total, ES.Money(st.cost))
+    .. NoPriceText(st)) or "")
   page.bar:SetShown(st.total > 0)
   page.progress = st.total > 0 and st.done / st.total or 0
   page.bar:SetValue(page.progress)
@@ -517,8 +527,8 @@ RenderMini = function(st, lines, ahOpen)
   -- Junto a la AH, solo lo que se compra en la AH (lo del vendedor sale en la ventana
   -- del vendedor, VendorUI.lua): la barra y el "N de M" cuentan solo eso
   local ah = st.bySource and st.bySource.ah or st
-  mini.progressText:SetText(ah.total > 0 and string.format(L["%d de %d materiales comprados · te falta ~%s"], ah.done, ah.total, ES.Money(ah.cost))
-    or "")
+  mini.progressText:SetText(ah.total > 0 and (string.format(L["%d de %d materiales comprados · te falta ~%s"], ah.done, ah.total, ES.Money(ah.cost))
+    .. NoPriceText(ah)) or "")
   mini.bar:SetShown(ah.total > 0)
   mini.progress = ah.total > 0 and ah.done / ah.total or 0
   mini.bar:SetValue(mini.progress)
