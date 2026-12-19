@@ -361,12 +361,13 @@ ES.Locales.en = {
   -- HeaderUI
   ["Sin resultados"] = "No results",
   ["Idioma del addon"] = "Addon language",
-  ["Precios: de la app"] = "Prices: from the app",
-  ["Precios: tu escaneo"] = "Prices: your scan",
-  ["Precios de la app de Crafter's Journal"] = "Prices from the Crafter's Journal app",
+  -- fresh-community-scan: quién escaneó
+  ["Precios de %s"] = "Prices from %s",
+  ["escaneo de otro jugador"] = "another player's scan",
+  ["tu escaneo"] = "your scan",
+  ["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."] = "Another player on your Auction House uploaded it: no need to scan.",
+  ["Lo subió otro jugador de tu Casa de Subastas."] = "Another player on your Auction House uploaded it.",
   ["Precios de tu escaneo"] = "Prices from your scan",
-  ["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."] = "The Windows app brings you the latest full scan of this Auction House shared by another player. %d items.",
-  ["Escanea tú para tener también vendedores y escalera de precios."] = "Scan yourself to also get sellers and the price ladder.",
   ["Tu último escaneo completo de la Casa de Subastas. %d objetos."] = "Your latest full Auction House scan. %d items.",
   -- voluntary-ah-scan: cuánto tienen los precios al abrir la AH
   ["Sin precios de esta Casa de Subastas"] = "No prices for this Auction House",
@@ -1735,7 +1736,7 @@ ES.Locales.en = {
   ["Este farmeo aún no dice qué bichos se matan aquí."] = "This farm doesn't say yet which mobs are killed here.",
   ["Graba una sesión nueva para ver aquí los bichos que matas."] = "Record a new session to see the mobs you kill here.",
   ["Sin datos de dónde salen los bichos que matas aquí."] = "No data on where the mobs you kill here spawn.",
-  ["Este farmeo es de antes de guardar dónde matas: el mapa enseña dónde aparecen sus bichos."] = "This run is from before kill spots were saved: the map shows where its mobs spawn.",
+  ["El mapa enseña dónde aparecen los bichos de este farmeo."] = "The map shows where this run's mobs spawn.",
   ["No lo mataste en este farmeo."] = "You didn't kill it in this run.",
   ["Puntos de aparición de los bichos de este farmeo."] = "Spawn points of this farm's mobs.",
   ["Fuera de la zona de este farmeo."] = "Outside this farm's area.",
@@ -1768,7 +1769,9 @@ ES.Locales.en = {
   ["/h"] = "/h",
   ["Valor/h"] = "Value/h",
   ["+%d más"] = "+%d more",
-  ["Aproximado: unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Approximate: units that drop per loot, from the published farms or your sessions. A stack of several counts several times, up to 100 %.",
+  ["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Units that drop per loot, from the published farms or your sessions. A stack of several counts several times, up to 100 %.",
+  ["Resto"] = "Rest",
+  ["Lo que cae y no sale en la lista y la diferencia hasta el oro por hora, que es la mediana de los farmeos."] = "What drops but is not on the list, and the gap to the gold per hour, which is the median of the runs.",
   ["Vetas y hierbas (%d)"] = "Veins and herbs (%d)",
   ["Dónde salen (%d)"] = "Where they spawn (%d)",
   -- Exportar la ruta a la web (Export.lua)
@@ -1857,6 +1860,8 @@ ES.Locales.en = {
   -- Farmeo: media, mejor farmeo y visor de farmeos del detalle (farm-detail-runs)
   ["Media de 1 farmeo"] = "Average of 1 run",
   ["Media de %d farmeos"] = "Average of %d runs",
+  ["Mediana de 1 farmeo"] = "Median of 1 run",
+  ["Mediana de %d farmeos"] = "Median of %d runs",
   ["Mejor farmeo"] = "Best run",
   ["Lo normal"] = "Typical",
   ["Farmeo %d de %d"] = "Run %d of %d",

@@ -757,7 +757,7 @@ test("escaneo de Auctionator a medio leer al cerrar la AH: lo dice en el chat y 
   CheckCancelSaid(printed, CLOSED_MID_READ)
   ES:UpdateLastScan()
   local head = ES:GetMainFrame().lastScan:GetText()
-  expect(head:find(ES.L["Cancelado"] .. ES.SEP, 1, true) and head:find(ES.L["Precios: tu escaneo"], 1, true),
+  expect(head:find(ES.L["Cancelado"] .. ES.SEP, 1, true) and head:find(ES.L["tu escaneo"], 1, true),
     "la cabecera dice «%s» y no que se canceló con tu escaneo al lado", tostring(head))
 end, { state = "scan" })
 
@@ -782,7 +782,7 @@ test("botón Escanear oculto: la cabecera dice que escanea y el %", function()
   RunTimers(40)
   expect(not ES.Scanner:IsBusy(), "el escaneo no acaba")
   text = main.lastScan:GetText() or ""
-  expect(text:find(ES.L["Precios: tu escaneo"], 1, true), "al acabar, la cabecera dice «%s»", text)
+  expect(text:find(ES.L["tu escaneo"], 1, true), "al acabar, la cabecera dice «%s»", text)
 end, { state = "scan" })
 
 -- Tras un /reload justo después de escanear, al abrir la AH Auctionator (u otro addon)
@@ -3183,7 +3183,7 @@ test("precios de la comunidad: más nuevos que tu escaneo, mandan (sin guardarse
   OpenMain()
   ES:UpdateLastScan()
   local text = ES:GetMainFrame().lastScan:GetText() or ""
-  expect(text:find(ES.L["Precios: de la app"], 1, true), "la cabecera no dice que vienen de la app: %s", text)
+  expect(text:find(ES.L["escaneo de otro jugador"], 1, true), "la cabecera no dice que es de otro jugador: %s", text)
 end, { state = "scan" })
 
 test("precios de la comunidad: con tu escaneo de hace menos de 1 h más, el tuyo", function()
@@ -3285,16 +3285,20 @@ test("precios de la comunidad: el tuyo 30 min más viejo que el de la comunidad,
   expect(ES:CurrentScan() == own, "la de la comunidad tiene más de 72 h: tu escaneo viejo")
 end, { state = "scan" })
 
-test("origen de los precios: «de la app · hace 25 min» y «tu escaneo · hace 3 h», con color por edad y tooltip sin membresía ni enlaces", function()
-  ES.CommunityPrices.STALE_MINUTES = 60 -- (corte de 1 h: el de por defecto es 6 h desde el 16-12)
+-- (fresh-community-scan) «Precios de hace 25 min · escaneo de otro jugador»: que se note que otro jugador
+-- escaneó hace poco y que no hace falta escanear; las mismas palabras que la web y la app
+test("origen de los precios: «Precios de hace 25 min · escaneo de otro jugador» y «… · tu escaneo», con color por edad y tooltip corto sin membresía ni enlaces", function()
   local CP, L = ES.CommunityPrices, ES.L
   expect_eq(CP.SourceText(nil), nil, "sin escaneo")
   local community = CP.SourceText({ time = time() - 25 * 60, community = true })
-  expect_eq(community, "|cff40ff40" .. L["Precios: de la app"] .. ES.SEP .. string.format(L["hace %d min"], 25) .. "|r", "comunidad")
-  -- change prices-from-app-label: los de la comunidad se notan que vienen de la app
-  expect(community:lower():find("app", 1, true), "la etiqueta no dice que vienen de la app: %s", community)
+  expect_eq(community, "|cff40ff40" .. string.format(L["Precios de %s"], string.format(L["hace %d min"], 25)) .. ES.SEP
+    .. L["escaneo de otro jugador"] .. "|r", "comunidad")
+  expect_eq(L["Precios de %s"]:format(L["hace %d min"]:format(25)) .. ES.SEP .. L["escaneo de otro jugador"],
+    "Precios de hace 25 min · escaneo de otro jugador", "en español, la frase de la propuesta")
   local own = CP.SourceText({ time = time() - 3 * 3600 })
-  expect_eq(own, "|cffffd100" .. L["Precios: tu escaneo"] .. ES.SEP .. string.format(L["hace %d h"], 3) .. "|r", "tuyo")
+  expect_eq(own, "|cff40ff40" .. string.format(L["Precios de %s"], string.format(L["hace %d h"], 3)) .. ES.SEP .. L["tu escaneo"] .. "|r",
+    "tuyo de 3 h: fresco (menos de 6 h), verde")
+  expect(CP.SourceText({ time = time() - 7 * 3600, community = true }):find("^|cffffd100"), "7 h: amarillo")
   expect(CP.SourceText({ time = time() - 30 * 3600 }):find("^|cff9d9d9d"), "más de 24 h: gris")
   -- Con un escaneo de la comunidad de hace 25 min y ninguno tuyo, la cabecera lo dice
   ES.db.scans = {}
@@ -3303,17 +3307,41 @@ test("origen de los precios: «de la app · hace 25 min» y «tu escaneo · hace
   ES:UpdateLastScan()
   local main = ES:GetMainFrame()
   expect_eq(main.lastScan:GetText(), community, "cabecera")
-  -- El tooltip: que los trae la app, cuántos objetos y nada de membresía ni enlaces
-  local all = table.concat(TooltipLines(main.lastScanHover), "\n")
-  expect(all:find(L["Precios de la app de Crafter's Journal"], 1, true), "tooltip sin título: %s", all)
-  expect(all:find("app de Crafter's Journal", 1, true), "el tooltip no nombra la app: %s", all)
-  expect(all:find(string.format(L["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."], 2), 1, true),
-    "tooltip: %s", all)
-  expect(all:find(L["Escanea tú para tener también vendedores y escalera de precios."], 1, true), "tooltip: %s", all)
+  -- El tooltip: una línea, que lo subió otro jugador y no hace falta escanear; nada de membresía ni enlaces
+  local lines = TooltipLines(main.lastScanHover)
+  local all = table.concat(lines, "\n")
+  expect(all:find(L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], 1, true), "tooltip: %s", all)
+  expect(not all:find(L["Escanear"], 1, true), "el tooltip habla de escanear: %s", all)
   for _, bad in ipairs({ "miembro", "member", "http", "www", "%.com" }) do
     expect(not all:lower():find(bad), "el tooltip dice «%s»: %s", bad, all)
   end
   main.lastScanHover._scripts.OnLeave(main.lastScanHover)
+  -- Viejo (7 h): ya no dice que no hace falta escanear
+  CommunityAt(time() - 7 * 3600)
+  ES:UpdateLastScan()
+  all = table.concat(TooltipLines(main.lastScanHover), "\n")
+  expect(all:find(L["Lo subió otro jugador de tu Casa de Subastas."], 1, true), "tooltip con 7 h: %s", all)
+  expect(not all:find(L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], 1, true), "con 7 h dice que no hace falta: %s", all)
+  main.lastScanHover._scripts.OnLeave(main.lastScanHover)
+end, { state = "empty" })
+
+-- (fresh-community-scan) El mismo formato de edad que la web y la app: unos segundos, min, h hasta 48 h,
+-- días; siempre hacia abajo. Antes, de 24 a 48 h salía «hace 1 días»
+test("formato de edad: cortes de 1 min, 1 h y 48 h, hacia abajo, sin «hace 1 días»", function()
+  local L = ES.L
+  local function ago(s) return ES.TimeAgo(time() - s) end
+  expect_eq(ago(59), L["hace unos segundos"], "59 s")
+  expect_eq(ago(60), string.format(L["hace %d min"], 1), "1 min")
+  expect_eq(ago(3599), string.format(L["hace %d min"], 59), "59 min 59 s: hacia abajo")
+  expect_eq(ago(3600), string.format(L["hace %d h"], 1), "1 h")
+  expect_eq(ago(30 * 3600), string.format(L["hace %d h"], 30), "30 h: en horas, como la web")
+  expect_eq(ago(48 * 3600 - 1), string.format(L["hace %d h"], 47), "47 h 59 min")
+  expect_eq(ago(48 * 3600), string.format(L["hace %d días"], 2), "48 h: 2 días")
+  expect_eq(ago(72 * 3600 - 1), string.format(L["hace %d días"], 2), "71 h 59 min: hacia abajo")
+  expect_eq(ago(30 * 3600), "hace 30 h", "en español")
+  for h = 0, 24 * 30 do
+    expect(not ago(h * 3600):find(string.format(L["hace %d días"], 1), 1, true), "«hace 1 días» con %d h", h)
+  end
 end, { state = "empty" })
 
 -- (Bruno 18-12) Con un intento de escaneo cancelado después de tu escaneo, la cabecera
@@ -3330,7 +3358,7 @@ test("escaneo cancelado con precios de la app: la cabecera dice las dos cosas", 
   local main = ES:GetMainFrame()
   local text = main.lastScan:GetText() or ""
   expect(text:find(L["Cancelado"] .. ES.SEP, 1, true), "no dice que se canceló: %s", text)
-  expect(text:find(L["Precios: de la app"], 1, true), "no dice que los precios son de la app: %s", text)
+  expect(text:find(L["escaneo de otro jugador"], 1, true), "no dice que los precios son de otro jugador: %s", text)
   expect(text:find(ES.TimeAgo(time() - 38 * 60), 1, true), "no dice de cuándo son: %s", text)
   expect(main.lastScanScan and main.lastScanScan.community, "sin el tooltip de la app")
   -- Sin la app: cancelado y tu escaneo viejo
@@ -3338,7 +3366,7 @@ test("escaneo cancelado con precios de la app: la cabecera dice las dos cosas", 
   ES.CommunityPrices.Clear()
   ES:UpdateLastScan()
   text = main.lastScan:GetText() or ""
-  expect(text:find(L["Cancelado"] .. ES.SEP, 1, true) and text:find(L["Precios: tu escaneo"], 1, true),
+  expect(text:find(L["Cancelado"] .. ES.SEP, 1, true) and text:find(L["tu escaneo"], 1, true),
     "sin la app: %s", text)
   -- Sin ningún escaneo: «Cancelado · último: nunca», como antes
   ES.db.scans = {}
@@ -3347,10 +3375,10 @@ test("escaneo cancelado con precios de la app: la cabecera dice las dos cosas", 
   expect(text:find(L["Cancelado · último: "] .. L["nunca"], 1, true), "sin escaneo: %s", text)
 end, { state = "empty" })
 
-test("textos del origen de los precios: ni membresía ni enlaces, en ningún idioma; los de la comunidad nombran la app", function()
-  local keys = { "Precios: de la app", "Precios: tu escaneo", "Precios de la app de Crafter's Journal", "Precios de tu escaneo",
-    "La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos.",
-    "Escanea tú para tener también vendedores y escalera de precios.",
+test("textos del origen de los precios: ni membresía ni enlaces, en ningún idioma; el de otro jugador lo dice", function()
+  local keys = { "Precios de %s", "escaneo de otro jugador", "tu escaneo", "Precios de tu escaneo",
+    "Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees.",
+    "Lo subió otro jugador de tu Casa de Subastas.",
     "Tu último escaneo completo de la Casa de Subastas. %d objetos." }
   for lang, t in pairs(ES.Locales) do
     for _, k in ipairs(keys) do
@@ -3360,14 +3388,10 @@ test("textos del origen de los precios: ni membresía ni enlaces, en ningún idi
         expect(not s:find(bad), "%s: «%s» dice «%s»", lang, s, bad)
       end
     end
-    -- Los de la comunidad dicen que vienen de la app (en ruso, «риложени», en bytes: Lua no pasa la П a minúscula)
-    for _, k in ipairs({ "Precios: de la app", "Precios de la app de Crafter's Journal",
-        "La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos." }) do
-      -- (sin :lower(): en Windows puede cambiar bytes de UTF-8)
-      local s = t[k] or k
-      expect(s:lower():find("app", 1, true) or s:find("\209\128\208\184\208\187\208\190\208\182\208\181\208\189\208\184", 1, true),
-        "%s: «%s» no nombra la app", lang, s)
-    end
+    -- «Precios de %s» lleva la edad una vez; «otro jugador» y «tu escaneo» no se confunden
+    local _, n = (t["Precios de %s"] or ""):gsub("%%s", "")
+    expect_eq(n, 1, lang .. ": «Precios de %s» sin la edad")
+    expect(t["escaneo de otro jugador"] ~= t["tu escaneo"], "%s: «otro jugador» y «tu escaneo» dicen lo mismo", lang)
   end
 end, { state = "empty" })
 
@@ -3450,7 +3474,7 @@ test("al abrir la AH, junto al botón: de dónde salen los precios y cuánto tie
   local age = expect(b.ageText, "no hay texto de la edad de los precios")
   expect(age:IsShown(), "el texto de la edad no se ve")
   expect_eq(age:GetText(), CP.SourceText(ES:CurrentScan()), "comunidad de hace 25 min")
-  expect(age:GetText():find(L["Precios: de la app"], 1, true), "no dice que vienen de la app: %s", age:GetText())
+  expect(age:GetText():find(L["escaneo de otro jugador"], 1, true), "no dice que es de otro jugador: %s", age:GetText())
   -- Tu escaneo de hace 3 h
   CraftersJournalPrices = nil
   OwnScanAt(time() - 3 * 3600)
@@ -3491,8 +3515,20 @@ test("el botón de la AH brilla solo sin precios o más viejos que el corte (6 h
   ES:RefreshScanButtons()
   expect(b.stale == false, "con 30 min brilla")
   expect(not b.glow:IsShown(), "con 30 min se ve el brillo")
+  -- (fresh-community-scan) De otro jugador y fresco: lo dice y no habla de escanear
+  local tip = AHTooltip()
+  expect(tip:find(L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], 1, true), "tooltip con 30 min: %s", tip)
+  expect(not tip:find(L["Abre Crafter's Journal. Con precios recientes no escanea: si quieres escanear igual, usa Escanear en la cabecera del addon."], 1, true),
+    "con el escaneo fresco de otro jugador habla de escanear: %s", tip)
+  -- Tuyo y fresco: como antes, «no hace falta escanear»
+  CraftersJournalPrices = nil
+  ES.CommunityPrices.Clear()
+  OwnScanAt(time() - 30 * 60)
+  ES:RefreshScanButtons()
+  expect(b.stale == false, "tuyo de 30 min: brilla")
   local fresh = string.format(L["Los precios tienen menos de %s: no hace falta escanear."], ES.ScanStaleText())
-  expect(AHTooltip():find(fresh, 1, true), "tooltip con 30 min: %s", AHTooltip())
+  expect(AHTooltip():find(fresh, 1, true), "tooltip con tu escaneo de 30 min: %s", AHTooltip())
+  ES.db.scans = {}
   -- Escaneando no brilla (no se puede pulsar para escanear)
   CraftersJournalPrices = nil
   ES:RefreshScanButtons()
@@ -3828,7 +3864,8 @@ test("botón de la AH con precios recientes: abre el addon sin escanear; con pre
   OpenAH()
   local b = expect(CraftersJournalAHButton, "no hay botón encima de la AH")
   expect_eq(b:GetText(), "Crafter's Journal", "texto con precios recientes")
-  expect(AHTooltip():find(L["Abre Crafter's Journal. Con precios recientes no escanea: si quieres escanear igual, usa Escanear en la cabecera del addon."], 1, true),
+  -- (fresh-community-scan) De otro jugador y recientes: lo dice, sin hablar de escanear
+  expect(AHTooltip():find(L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], 1, true),
     "tooltip con precios recientes: %s", AHTooltip())
   b._scripts.OnClick(b)
   expect(not ES.Scanner:IsBusy(), "escaneó con precios de 20 min")
@@ -3919,7 +3956,7 @@ test("precios viejos: 6 h fijas, el botón de la AH escanea según la edad de lo
   ES:RefreshScanButtons()
   expect_eq(b:GetText(), "Crafter's Journal", "texto con 75 min y la opción en 120")
   expect(b.stale == false, "con 75 min y la opción en 120 brilla")
-  expect(AHTooltip():find(string.format(L["Los precios tienen menos de %s: no hace falta escanear."], string.format(L["%d h"], 2)), 1, true),
+  expect(AHTooltip():find(L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], 1, true),
     "tooltip con la opción en 120: %s", AHTooltip())
   b._scripts.OnClick(b)
   expect(not ES.Scanner:IsBusy(), "escaneó con 75 min y la opción en 120")

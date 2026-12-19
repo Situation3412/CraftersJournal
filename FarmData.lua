@@ -21,7 +21,7 @@ local function Int(v) return Num(v) and v == math.floor(v) end
 
 -- Muestras de un farmeo (farm-samples-in-addon), como mucho, y objetos de cada una
 FarmData.MAX_SAMPLES = 30
-FarmData.MAX_SAMPLE_ITEMS = 40 -- todos los de la sesión, con tope (farm-run-totals; antes 8)
+FarmData.MAX_SAMPLE_ITEMS = math.huge -- todos los de la sesión (farm-addon-data-as-is; antes 40)
 
 -- Una muestra de A3, comprobada: { day, level, seconds, moneyPerHour, money?, items = { { itemID, perHour,
 -- count? } } }, o nil si no tiene la forma (los objetos sin forma se saltan). `count` (lo que cayó en toda la
@@ -47,6 +47,16 @@ function FarmData.Sample(raw)
       if type(it) == "table" and Int(it[1]) and it[1] > 0 and Num(it[2]) and it[2] > 0 then
         s.items[#s.items + 1] = { itemID = it[1], perHour = it[2], count = Int(it[3]) and it[3] >= 1 and it[3] or nil }
         if #s.items >= FarmData.MAX_SAMPLE_ITEMS then break end
+      end
+    end
+  end
+  -- `sell` (opcional, farm-addon-data-as-is): { { itemID, cobre } }, el precio de vendedor que mandó
+  -- el addon de quien farmeó; roto, se salta
+  if type(raw.sell) == "table" then
+    for _, x in ipairs(raw.sell) do
+      if type(x) == "table" and Int(x[1]) and x[1] > 0 and Int(x[2]) and x[2] > 0 then
+        s.sell = s.sell or {}
+        s.sell[x[1]] = x[2]
       end
     end
   end
@@ -233,9 +243,57 @@ function FarmData.Popularity(farm)
   }
 end
 
--- Cobre por hora de un farmeo de la comunidad con los precios del jugador: dinero suelto y
--- todos los objetos, raros incluidos (como la web, Services spots.ts toSpot)
+-- Cobre por hora de un farmeo de la comunidad con los precios del jugador (farm-median-latest-scan,
+-- Bruno 12-19: «mediana en portada»): la MEDIANA de sus farmeos, cada uno con su dinero suelto por
+-- hora y todos sus objetos por hora (raros incluidos); con un número par, la media de los dos del
+-- medio. Sin farmeos, la media: dinero suelto y todos los objetos. Igual que la web (spots.ts
+-- medianPerHour y toSpot)
+-- (farm-qa-fixes 7) Lo de una muestra por hora sin redondear: lo que cayó ÷ la duración (`count`,
+-- `money`); sin ellos (app de antes), el por hora redondeado a 0,1 que trae
+function FarmData.SampleRate(s, it)
+  local hours = (s.seconds or 0) / 3600
+  if it then return (it.count and hours > 0) and it.count / hours or (it.perHour or 0) end
+  return (s.money and hours > 0) and s.money / hours or (s.moneyPerHour or 0)
+end
+
+-- (farm-qa-fixes 5) ¿Raro en un farmeo suelto? Lo que el spot da por raro; lo que el spot no lista
+-- (lo recorta a 15 objetos de 0,5/h o más) solo si cayó menos de RARE_UNITS veces. En mazmorras, nada
+function FarmData.RunItemRare(farm, common, itemID, count)
+  if farm and (farm.mapID or 0) < 0 then return false end
+  if common[itemID] then return false end
+  if common[itemID] == false then return true end
+  return (count or 0) < FarmData.RARE_UNITS
+end
+
+-- (farm-addon-data-as-is, Bruno 12-19: «lo que llega del addon es sagrado… lo único dinámico, el
+-- precio de la AH») Lo que vale una unidad en una muestra: con el precio de vendedor que mandó su
+-- addon, el mayor entre la AH de hoy y ese (como unitWithSell de la web); sin él, Farm.ItemValue
+function FarmData.SampleItemValue(s, itemID)
+  local value, source, ah = ES.Farm.ItemValue(itemID)
+  local own = s and s.sell and s.sell[itemID]
+  if not own or source == "contents" then return value end
+  ah = ah or 0
+  return ah > own and ah or own
+end
+
+function FarmData.MedianPerHour(farm)
+  local vals = {}
+  for _, s in ipairs(farm and farm.samples or {}) do
+    if (s.seconds or 0) > 0 then
+      local v = FarmData.SampleRate(s)
+      for _, it in ipairs(s.items or {}) do v = v + FarmData.SampleItemValue(s, it.itemID) * FarmData.SampleRate(s, it) end
+      vals[#vals + 1] = v
+    end
+  end
+  if #vals == 0 then return nil end
+  table.sort(vals)
+  local mid = (#vals + 1) / 2
+  return (vals[math.floor(mid)] + vals[math.ceil(mid)]) / 2
+end
+
 function FarmData.PerHour(farm)
+  local median = FarmData.MedianPerHour(farm)
+  if median then return median end
   local v = farm.moneyPerHour or 0
   for _, it in ipairs(farm.items) do
     v = v + ES.Farm.ItemValue(it.itemID) * it.perHour
@@ -277,18 +335,19 @@ function FarmData.ValueSamples(farm)
   local ah = ES.RealmKey and ES:RealmKey()
   local common = {}
   for _, it in ipairs(farm and farm.items or {}) do
-    if not FarmData.IsRare(farm, it.perHour) then common[it.itemID] = true end
+    common[it.itemID] = not FarmData.IsRare(farm, it.perHour) -- (false: el spot lo da por raro)
   end
   local rows = {}
   for i, s in ipairs(farm and farm.samples or {}) do
     local items, loot = {}, 0
     local hours = s.seconds / 3600
     for _, it in ipairs(s.items) do
-      local price = ES.Farm.ItemValue(it.itemID)
-      local value = price * it.perHour
+      local price = FarmData.SampleItemValue(s, it.itemID)
+      local rate = FarmData.SampleRate(s, it) -- (farm-qa-fixes 7) sin redondear
+      local value = price * rate
       local count = it.count or math.floor(it.perHour * hours + 0.5)
-      local rare = not common[it.itemID]
-      items[#items + 1] = { itemID = it.itemID, count = count, perHour = it.perHour, value = value,
+      local rare = FarmData.RunItemRare(farm, common, it.itemID, count)
+      items[#items + 1] = { itemID = it.itemID, count = count, perHour = rate, value = value,
         worth = price * count, rare = rare }
       loot = loot + value
     end
@@ -299,8 +358,9 @@ function FarmData.ValueSamples(farm)
     end)
     rows[#rows + 1] = { index = i, day = s.day, level = s.level, seconds = s.seconds, moneyPerHour = s.moneyPerHour,
       money = s.money or math.floor(s.moneyPerHour * hours + 0.5),
-      perHourThen = ah and s.perHourThen and s.perHourThen[ah] or nil,
-      perHour = math.floor(s.moneyPerHour + loot + 0.5), items = items, outlier = false,
+      -- (farm-median-latest-scan: todo con el último escaneo; el de su día ya no se usa)
+      perHourThen = nil,
+      perHour = math.floor(FarmData.SampleRate(s) + loot + 0.5), items = items, outlier = false,
       sessionID = s.sessionID, -- (tus runs, Farm.SpotRuns: la sesión, para borrarla)
       kills = s.kills, -- (dónde mató, farm-run-kill-map; o nil)
       killed = s.killed } -- (cuántos bichos, farm-kill-counts; o nil)
@@ -661,7 +721,7 @@ function FarmData.SpotMobs(mapID, activity, itemIDs, killed)
       local e = type(list) == "table" and list[id]
       local here = type(e) == "table"
       if not here then e = AnyNpc(spawns, id) end
-      local mob = { id = id, kind = kind, name = type(e) == "table" and e[1] or ("#" .. id),
+      local mob = { id = id, kind = kind, name = type(e) == "table" and ES:NpcName(id, e[1]) or ("#" .. id),
         minLevel = type(e) == "table" and e[2] or 0, maxLevel = type(e) == "table" and e[3] or 0,
         points = here and Points(e[4]) or {}, items = {}, kills = n }
       for _, itemID in ipairs(itemIDs or {}) do

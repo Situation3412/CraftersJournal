@@ -38,6 +38,7 @@ Data\MapOverlays.lua
 Data\MatVendors.lua
 Data\Crates.lua
 Data\Names_esES.lua
+Data\NpcNames_esES.lua
 Data\Names_deDE.lua
 Data\Names_frFR.lua
 Data\Names_ruRU.lua

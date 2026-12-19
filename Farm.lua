@@ -22,6 +22,7 @@ Farm.FORMAT = 1          -- versión del formato A1 (farm.v)
 Farm.MAX_SESSIONS = 500  -- sesiones paradas que se guardan; las demás, a `totals`
 Farm.SPELL_WINDOW = 10   -- s que vale el último hechizo de recolección
 Farm.PENDING_TTL = 5     -- s tras cerrar la ventana de botín en que aún vale el chat
+Farm.ITEM_USE_WINDOW = 3 -- s en que un botín sin origen claro se toma por abrir algo de las bolsas (farm-only-own-loot)
 Farm.MIN_RATE_TIME = 60  -- con menos tiempo en marcha no hay oro por hora
 Farm.AH_CUT = 0.05       -- comisión de la AH al vender
 
@@ -36,6 +37,10 @@ Farm.GATHER_SPELLS = {
   [921] = "pickpocket",
 }
 
+-- (farm-only-own-loot) Hechizos que abren un botín de un objeto de las bolsas: Desencantar y
+-- Forzar cerradura. Su botín no es farmeo aunque el juego no diga de dónde viene
+Farm.ITEM_LOOT_SPELLS = { [13262] = true, [1804] = true }
+
 local frame = CreateFrame("Frame")
 -- (PLAYER_ENTERING_WORLD: al entrar o salir de una mazmorra hay pantalla de carga; farm-dungeons)
 -- (CHAT_MSG_SYSTEM: los reinicios de instancia, farm-dungeon-resets)
@@ -46,6 +51,7 @@ local lastSpell           -- { act =, at = GetTime() }: el último hechizo de re
 local window              -- la ventana de botín abierta: { closed =, group =, counted = {} }
 local pending = {}        -- [itemID] = { { act =, qty =, win = }, ... }
 local pendingMoney = {}   -- { { act = | false, win = }, ... }
+local lastItemUse         -- GetTime() del último objeto de las bolsas abierto o desencantado (farm-only-own-loot)
 
 local function Now() return (GetServerTime and GetServerTime()) or time() end
 local function Clock() return (GetTime and GetTime()) or time() end
@@ -308,11 +314,49 @@ end
 ---------------------------------------------------------------------------
 local pathTicker -- (el reloj del recorrido: Farm.SamplePath cada Farm.PATH_EVERY s)
 
+---------------------------------------------------------------------------
+-- (farm-only-own-loot) Abrir algo de las bolsas (una almeja o una caja compradas, una caja
+-- del correo) o desencantar abre una ventana de botín. Si el juego dice de dónde viene
+-- (GUID "Item-") ya no cuenta; pero en mazmorras el GUID es secreto y a veces no viene: sin
+-- esto ese botín contaba como de un bicho. Se apunta cuándo usas un objeto de las bolsas
+-- que tiene botín, y el botín sin origen de los ITEM_USE_WINDOW s siguientes no cuenta
+---------------------------------------------------------------------------
+local function OpensLoot(bag, slot)
+  local C = C_Container
+  if C and C.GetContainerItemInfo then
+    local ok, info = pcall(C.GetContainerItemInfo, bag, slot)
+    if ok and type(info) == "table" and info.hasLoot ~= nil then return info.hasLoot and true or false end
+  elseif GetContainerItemInfo then
+    local ok, _, _, _, _, _, lootable = pcall(GetContainerItemInfo, bag, slot)
+    if ok and lootable ~= nil then return lootable and true or false end
+  end
+  return true -- (sin saberlo: mejor no contar que contar de más)
+end
+
+function Farm.OnItemUse(bag, slot)
+  if not listening then return end
+  if OpensLoot(bag, slot) then lastItemUse = Clock() end
+end
+
+local hookedItemUse
+function Farm.HookItemUse()
+  if hookedItemUse or not hooksecurefunc then return end
+  hookedItemUse = true
+  if C_Container and C_Container.UseContainerItem then
+    hooksecurefunc(C_Container, "UseContainerItem", function(bag, slot) Farm.OnItemUse(bag, slot) end)
+  end
+  if UseContainerItem then
+    hooksecurefunc("UseContainerItem", function(bag, slot) Farm.OnItemUse(bag, slot) end)
+  end
+end
+function Farm.ResetItemUseHook() hookedItemUse = nil end -- (pruebas)
+
 local function Listen(on)
   if on == listening then return end
   listening = on
   if on then
     for _, e in ipairs(LOOT_EVENTS) do ES.SafeRegister(frame, e) end
+    Farm.HookItemUse()
     if not (frame.RegisterUnitEvent and pcall(frame.RegisterUnitEvent, frame, "UNIT_SPELLCAST_SUCCEEDED", "player")) then
       ES.SafeRegister(frame, "UNIT_SPELLCAST_SUCCEEDED")
     end
@@ -323,7 +367,7 @@ local function Listen(on)
   else
     for _, e in ipairs(LOOT_EVENTS) do frame:UnregisterEvent(e) end
     frame:UnregisterEvent("UNIT_SPELLCAST_SUCCEEDED")
-    lastSpell, window, pending, pendingMoney = nil, nil, {}, {}
+    lastSpell, window, pending, pendingMoney, lastItemUse = nil, nil, {}, {}, nil
     if pathTicker then pathTicker:Cancel() pathTicker = nil end
   end
 end
@@ -583,6 +627,13 @@ function Farm.Classify(guid, fishing, spellAct)
   return nil
 end
 
+-- (farm-only-own-loot) ¿El GUID dice que el botín viene de algo del mundo (criatura u objeto)?
+function Farm.KnownSource(guid)
+  if guid == nil or (issecretvalue and issecretvalue(guid)) or type(guid) ~= "string" then return false end
+  local kind = guid:match("^(%a+)%-")
+  return kind == "GameObject" or (kind ~= nil and CREATURE[kind]) or false
+end
+
 -- El id de la criatura de un GUID de botín ("Creature-0-[servidor]-[instancia]-[zona]-
 -- [npcID]-[spawn]", también "Vehicle-"), o nil (objetos, mascotas, bolsas, pesca)
 local NPC_GUID = { Creature = true, Vehicle = true }
@@ -657,10 +708,15 @@ local function OnLootReady()
   local fishing = IsFishingLoot and IsFishingLoot() and true or false
   local spellAct = lastSpell and (Clock() - lastSpell.at <= Farm.SPELL_WINDOW) and lastSpell.act or nil
   lastSpell = nil
+  -- (farm-only-own-loot) acabas de abrir o desencantar algo de las bolsas: lo que no diga
+  -- claramente que viene de un bicho o de algo del mundo, no cuenta
+  local fromBag = not fishing and lastItemUse and (Clock() - lastItemUse <= Farm.ITEM_USE_WINDOW)
+  lastItemUse = nil
   local n = GetNumLootItems and GetNumLootItems() or 0
   for slot = 1, n do
     local guid = GetLootSourceInfo and GetLootSourceInfo(slot) or nil
     local act = Farm.Classify(guid, fishing, spellAct)
+    if fromBag and act and not Farm.KnownSource(guid) then act = nil end
     local npcID = act and MOB_ACTS[act] and Farm.NpcID(guid)
     if npcID then
       window.mobs = window.mobs or {}
@@ -742,11 +798,17 @@ local function Patterns()
     multiple = ToPattern(LOOT_ITEM_SELF_MULTIPLE),
     single = ToPattern(LOOT_ITEM_SELF),
     money = {},
+    split = {},
     coins = {},
   }
   for _, fmt in ipairs({ YOU_LOOT_MONEY, LOOT_MONEY_SPLIT, YOU_LOOT_MONEY_GUILD, LOOT_MONEY_SPLIT_GUILD }) do
     local p = ToPattern(fmt)
     if p then patterns.money[#patterns.money + 1] = p end
+  end
+  -- (farm-only-own-loot) «Tu parte del botín»: el dinero que reparte el grupo
+  for _, fmt in ipairs({ LOOT_MONEY_SPLIT, LOOT_MONEY_SPLIT_GUILD }) do
+    local p = ToPattern(fmt)
+    if p then patterns.split[#patterns.split + 1] = p end
   end
   for _, c in ipairs({ { GOLD_AMOUNT, 10000 }, { SILVER_AMOUNT, 100 }, { COPPER_AMOUNT, 1 } }) do
     local p = ToPattern(c[1])
@@ -793,6 +855,15 @@ function Farm.ParseMoney(msg)
   return copper > 0 and copper or nil
 end
 
+-- (farm-only-own-loot) ¿Es «Tu parte del botín: N»?
+function Farm.IsSplitMoney(msg)
+  if type(msg) ~= "string" then return false end
+  for _, p in ipairs(Patterns().split) do
+    if msg:match(p) then return true end
+  end
+  return false
+end
+
 local function OnChatLoot(msg)
   local cur = Farm.Current()
   if not (cur and cur.running) then return end
@@ -817,7 +888,10 @@ local function OnChatMoney(msg)
     if entry.act then Count(cur, entry.act, entry.win, nil, nil, copper) end
     return
   end
-  Count(cur, "mobs", nil, nil, nil, copper) -- (tu parte del dinero que despojó otro del grupo)
+  -- (tu parte del dinero que despojó otro del grupo; farm-only-own-loot: solo «tu parte» y en
+  -- grupo. Un «Despojas N» sin ventana de botín apuntada no es de un bicho)
+  if not (IsInGroup and IsInGroup()) or not Farm.IsSplitMoney(msg) then return end
+  Count(cur, "mobs", nil, nil, nil, copper)
 end
 
 local function OnZoneChanged()
@@ -868,6 +942,7 @@ frame:SetScript("OnEvent", function(_, event, a1, _, a3)
     if ES.FarmUI and ES.FarmUI.RenderPanel then ES.FarmUI.RenderPanel() end
   elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
     if a1 == "player" and Farm.GATHER_SPELLS[a3] then lastSpell = { act = Farm.GATHER_SPELLS[a3], at = Clock() } end
+    if a1 == "player" and Farm.ITEM_LOOT_SPELLS[a3] then lastItemUse = Clock() end
   elseif event == "ZONE_CHANGED_NEW_AREA" or event == "PLAYER_ENTERING_WORLD" then OnZoneChanged()
   elseif event == "PLAYER_LOGIN" then
     listening = false
@@ -1020,6 +1095,24 @@ function Farm.AlsoOf(co, time)
   return out
 end
 
+-- (one-session-one-farm, Bruno 12-19: «una sesión = un farmeo», como la web) La actividad principal
+-- de una sesión: la de más botines; empatadas, en este orden (MAIN_ACTIVITY_ORDER de la web)
+Farm.MAIN_ACTIVITY_ORDER = { "pickpocket", "skinning", "mining", "herbalism", "fishing", "mobs", "chests" }
+function Farm.MainActivity(s)
+  local loots = {}
+  for _, seg in ipairs(s and s.segs or {}) do
+    for act, a in pairs(seg.acts or {}) do loots[act] = (loots[act] or 0) + (tonumber(a.loots) or 0) end
+  end
+  local rank = {}
+  for i, a in ipairs(Farm.MAIN_ACTIVITY_ORDER) do rank[a] = i end
+  local best
+  for act, n in pairs(loots) do
+    if not best or n > loots[best] or (n == loots[best] and ((rank[act] or 99) < (rank[best] or 99)
+      or ((rank[act] or 99) == (rank[best] or 99) and act < best))) then best = act end
+  end
+  return best
+end
+
 function Farm.Zones()
   local farm = Farm.DB()
   local byKey, list = {}, {}
@@ -1048,25 +1141,29 @@ function Farm.Zones()
     end
   end
   for _, s in ipairs(farm.sessions) do
+    -- (one-session-one-farm) toda la sesión en el farmeo de su actividad principal: cada tramo, con
+    -- el dinero y lo que cayó de todas sus actividades; las otras, en «también»
+    local main = Farm.MainActivity(s)
     for _, seg in ipairs(s.segs or {}) do
-      for act, a in pairs(seg.acts or {}) do
-        local row = Row(seg.mapID, act, seg.zone)
-        -- El tiempo que comparte con las otras actividades del tramo (farm-cards-like-web)
+      if main and next(seg.acts or {}) then
+        local row = Row(seg.mapID, main, seg.zone)
         for other in pairs(seg.acts) do
-          if other ~= act then
+          if other ~= main then
             row.co = row.co or {}
             row.co[other] = (row.co[other] or 0) + (seg.time or 0)
           end
         end
         row.time = row.time + (seg.time or 0)
-        row.money = row.money + (a.money or 0)
         if (seg.runs or 0) > 0 then row.runs = (row.runs or 0) + seg.runs end -- (farm-dungeons)
         -- (una vez por sesión, aunque pase por la zona en varios tramos; farm-mine-like-spots)
         if row.last ~= s then row.sessions, row.last = row.sessions + 1, s end
         -- (farm-sort-spots) cuándo fue tu última sesión ahí, para ordenar por fecha
         local at = s.ended or s.started
         if type(at) == "number" and (not row.recent or at > row.recent) then row.recent = at end
-        for itemID, n in pairs(a.items or {}) do row.items[itemID] = (row.items[itemID] or 0) + n end
+        for _, a in pairs(seg.acts) do
+          row.money = row.money + (a.money or 0)
+          for itemID, n in pairs(a.items or {}) do row.items[itemID] = (row.items[itemID] or 0) + n end
+        end
       end
     end
   end

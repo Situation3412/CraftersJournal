@@ -244,15 +244,50 @@ function ES.NamesFor(lang)
   local set = expandedNames[lang]
   if set then return set end
   local raw = ES.Data.Names and ES.Data.Names[lang]
-  if type(raw) ~= "string" then return raw end
-  set = { spells = {}, items = {} }
-  local spells, items = set.spells, set.items
-  for line in raw:gmatch("[^\n]+") do
-    local kind, id, name = line:match("^([SI])(%d+)=(.*)$")
-    if kind == "S" then spells[tonumber(id)] = name elseif kind == "I" then items[tonumber(id)] = name end
+  -- (farm-qa-fixes 4) y las criaturas de los farmeos (Data/NpcNames_*.lua, «N<criatura>=nombre»)
+  local npcRaw = ES.Data.NpcNames and ES.Data.NpcNames[lang]
+  if type(raw) ~= "string" and type(npcRaw) ~= "string" then return raw end
+  set = { spells = {}, items = {}, npcs = {} }
+  local spells, items, npcs = set.spells, set.items, set.npcs
+  for line in ((type(raw) == "string" and raw or "") .. "\n" .. (type(npcRaw) == "string" and npcRaw or "")):gmatch("[^\n]+") do
+    local kind, id, name = line:match("^([SIN])(%d+)=(.*)$")
+    if kind == "S" then spells[tonumber(id)] = name elseif kind == "I" then items[tonumber(id)] = name
+    elseif kind == "N" then npcs[tonumber(id)] = name end
   end
   expandedNames[lang] = set
   return set
+end
+
+-- (farm-qa-fixes 4) El nombre de una criatura en el idioma del addon (los de QuestieDB,
+-- Data/NpcNames_*.lua); sin él, el inglés de FarmSpawns
+function ES:NpcName(npcID, english)
+  local names = ES.NamesFor(self.lang)
+  return names and names.npcs and names.npcs[npcID] or english
+end
+
+-- Lo mismo por el nombre inglés (el farmeo padre llega con el nombre, no con la criatura): el
+-- de la criatura de FarmSpawns que se llama así, si solo hay una traducción; si no, tal cual
+local npcsByEnglish = {} -- [idioma] = { [inglés] = nombre o false }
+function ES:NpcLabel(english)
+  if type(english) ~= "string" or english == "" then return english end
+  local names = ES.NamesFor(self.lang)
+  if not (names and names.npcs and next(names.npcs)) then return english end
+  local map = npcsByEnglish[self.lang]
+  if not map then
+    map = {}
+    local spawns = ES.Data and type(ES.Data.FarmSpawns) == "table" and ES.Data.FarmSpawns or {}
+    for _, zone in pairs(spawns) do
+      for id, e in pairs(type(zone) == "table" and type(zone.npc) == "table" and zone.npc or {}) do
+        local es = type(e) == "table" and names.npcs[id]
+        if es then
+          local had = map[e[1]]
+          map[e[1]] = (had == nil or had == es) and es or false
+        end
+      end
+    end
+    npcsByEnglish[self.lang] = map
+  end
+  return map[english] or english
 end
 
 -- ¿Está convertido en tabla ese idioma? (pruebas y /cj mem)

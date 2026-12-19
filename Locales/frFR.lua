@@ -361,12 +361,13 @@ ES.Locales.fr = {
   -- HeaderUI
   ["Sin resultados"] = "Aucun résultat",
   ["Idioma del addon"] = "Langue de l'addon",
-  ["Precios: de la app"] = "Prix : de l'appli",
-  ["Precios: tu escaneo"] = "Prix : votre analyse",
-  ["Precios de la app de Crafter's Journal"] = "Prix de l'appli Crafter's Journal",
+  -- fresh-community-scan: quién escaneó
+  ["Precios de %s"] = "Prix d'%s",
+  ["escaneo de otro jugador"] = "analyse d'un autre joueur",
+  ["tu escaneo"] = "votre analyse",
+  ["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."] = "Un autre joueur de votre hôtel des ventes l'a partagée : pas besoin d'analyser.",
+  ["Lo subió otro jugador de tu Casa de Subastas."] = "Un autre joueur de votre hôtel des ventes l'a partagée.",
   ["Precios de tu escaneo"] = "Prix de votre analyse",
-  ["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."] = "L'appli Windows vous apporte la dernière analyse complète de cet hôtel des ventes partagée par un autre joueur. %d objets.",
-  ["Escanea tú para tener también vendedores y escalera de precios."] = "Analysez vous-même pour avoir aussi les vendeurs et l'échelle des prix.",
   ["Tu último escaneo completo de la Casa de Subastas. %d objetos."] = "Votre dernière analyse complète de l'hôtel des ventes. %d objets.",
   -- voluntary-ah-scan: cuánto tienen los precios al abrir la AH
   ["Sin precios de esta Casa de Subastas"] = "Aucun prix pour cet hôtel des ventes",
@@ -1734,7 +1735,7 @@ ES.Locales.fr = {
   ["Este farmeo aún no dice qué bichos se matan aquí."] = "Ce farm ne dit pas encore quels monstres sont tués ici.",
   ["Graba una sesión nueva para ver aquí los bichos que matas."] = "Enregistre une nouvelle session pour voir ici les monstres que tu tues.",
   ["Sin datos de dónde salen los bichos que matas aquí."] = "Aucune donnée sur l'apparition des monstres que tu tues ici.",
-  ["Este farmeo es de antes de guardar dónde matas: el mapa enseña dónde aparecen sus bichos."] = "Ce farm date d'avant l'enregistrement des lieux de mise à mort : la carte montre où apparaissent ses monstres.",
+  ["El mapa enseña dónde aparecen los bichos de este farmeo."] = "La carte montre où apparaissent les monstres de ce farm.",
   ["No lo mataste en este farmeo."] = "Tu ne l'as pas tué pendant ce farm.",
   ["Puntos de aparición de los bichos de este farmeo."] = "Points d'apparition des monstres de ce farm.",
   ["Fuera de la zona de este farmeo."] = "Hors de la zone de ce farm.",
@@ -1767,7 +1768,9 @@ ES.Locales.fr = {
   ["/h"] = "/h",
   ["Valor/h"] = "Valeur/h",
   ["+%d más"] = "+%d de plus",
-  ["Aproximado: unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Approximatif : unités obtenues par fouille, d'après les farms publiés ou tes sessions. Une pile de plusieurs compte plusieurs fois, jusqu'à 100 %.",
+  ["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Unités obtenues par fouille, d'après les farms publiés ou tes sessions. Une pile de plusieurs compte plusieurs fois, jusqu'à 100 %.",
+  ["Resto"] = "Reste",
+  ["Lo que cae y no sale en la lista y la diferencia hasta el oro por hora, que es la mediana de los farmeos."] = "Ce qui tombe sans être dans la liste, et l'écart jusqu'à l'or par heure, qui est la médiane des farms.",
   ["Vetas y hierbas (%d)"] = "Filons et herbes (%d)",
   ["Dónde salen (%d)"] = "Où ils apparaissent (%d)",
   -- Exportar la ruta a la web (Export.lua)
@@ -1856,6 +1859,8 @@ ES.Locales.fr = {
   -- Farmeo: media, mejor farmeo y visor de farmeos del detalle (farm-detail-runs)
   ["Media de 1 farmeo"] = "Moyenne de 1 farm",
   ["Media de %d farmeos"] = "Moyenne de %d farms",
+  ["Mediana de 1 farmeo"] = "Médiane de 1 farm",
+  ["Mediana de %d farmeos"] = "Médiane de %d farms",
   ["Mejor farmeo"] = "Meilleur farm",
   ["Lo normal"] = "Habituel",
   ["Farmeo %d de %d"] = "Farm %d sur %d",

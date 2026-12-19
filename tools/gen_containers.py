@@ -16,7 +16,8 @@ Fuentes:
     data/wowf/<build>/loot.json, CC BY 4.0: «Data from Efficient Games (https://efficient.games),
     licensed under CC BY 4.0»): las fuentes `item:<id>` con al menos EG_MIN_WINDOWS cajas
     abiertas (sumando todas las versiones): cantidad / cajas.
-Fuera: las que llevan cerradura (lockid, cajas de pícaro): sin abrirlas valen lo que den por ellas.
+Fuera: las que llevan cerradura (lockid): sin abrirlas valen lo que den por ellas. Salvo las «Junkbox» de robar
+bolsillos (farm-addon-data-as-is, sesión 2436): solo las roba un pícaro, que las abre él mismo.
 
 Uso:  python -I tools/gen_containers.py <ClassicDB_*.sql.gz> [carpeta con loot-*.json de EG Link]
           [--services <CraftersJournal-Services>]
@@ -111,11 +112,16 @@ def expect(entries, refs, mult, acc, depth=0):
         explicit = sum(r[1] for r in rows if r[1] > 0)
         zero = [r for r in rows if r[1] == 0]
         rest = max(0.0, 100 - explicit) / len(zero) if zero else 0
-        for item, chance, _, mn, mx in rows:
+        for item, chance, group, mn, mx in rows:
             p = (chance if chance > 0 else rest) / 100
             if mn < 0:
+                # Una referencia dentro de un grupo tira solo ese grupo de la tabla referenciada (las cajas de
+                # chatarra: el grupo 1, al 0,1 %, son las armas épicas; el 4, siempre, los venenos). Tirarla
+                # entera daba a la Heavy Junkbox 2.581 oros de media por la Teebu's Blazing Longsword (QA 12-19).
+                ref = refs.get(-mn, [])
+                same = [r for r in ref if r[2] == group]
                 for _ in range(mx or 1):
-                    expect(refs.get(-mn, []), refs, mult * p, acc, depth + 1)
+                    expect(same or ref, refs, mult * p, acc, depth + 1)
             else:
                 acc[item] = acc.get(item, 0) + mult * p * (mn + mx) / 2
 
@@ -134,7 +140,7 @@ def from_cmangos(path):
     out = {}
     for entry, lst in items.items():
         m = meta.get(entry)
-        if not m or m["lock"]:
+        if not m or (m["lock"] and not m["name"].endswith("Junkbox")):
             continue
         acc = {}
         expect(lst, refs, 1, acc)

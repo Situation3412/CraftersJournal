@@ -2440,11 +2440,11 @@ step("cabecera: título, escanear e idioma", function()
   ES.Scanner.mine = nil
   ES:RefreshScanButtons()
   assert(f.scanButton._text == "Escanear", "al acabar el botón vuelve a decir Escanear")
-  -- "Precios: tu escaneo · hace N min" junto al botón (sin intentos cancelados de pasos anteriores)
+  -- "Precios de hace N min · tu escaneo" junto al botón (sin intentos cancelados de pasos anteriores)
   ES.db.lastScanFail = nil
   ES:UpdateLastScan()
   log[#log+1] = "     junto al botón: " .. tostring(f.lastScan._text)
-  assert(tostring(f.lastScan._text):find("Precios: tu escaneo", 1, true) or f.lastScan._text == "Sin escanear", "último escaneo")
+  assert(tostring(f.lastScan._text):find("tu escaneo", 1, true) or f.lastScan._text == "Sin escanear", "último escaneo")
   -- Idioma: desplegable con Español
   f.languageButton._scripts.OnClick(f.languageButton)
   f.languageButton._scripts.OnEnter(f.languageButton)

@@ -43,9 +43,10 @@ test("sátiros y oozes de Felwood: dos tarjetas con su clave y su nombre", funct
   expect_eq(s.community.sessions, 2, "sus farmeos")
   -- El nombre del padre sale junto a la actividad (tarjeta, tooltip y detalle)
   local name = ES.FarmUI.ActivitiesName(s)
-  expect(name:find("Jadefire Satyr", 1, true), "en la línea de la actividad: %s", name)
+  -- (farm-qa-fixes 4) en español, el nombre de QuestieDB
+  expect(name:find("Sátiro Fuego de Jade", 1, true), "en la línea de la actividad: %s", name)
   local d = ES.FarmUI.Detail(s.key)
-  expect(d and d.zone:find("Jadefire Satyr", 1, true), "en el título del detalle")
+  expect(d and d.zone:find("Sátiro Fuego de Jade", 1, true), "en el título del detalle")
 end)
 
 test("con una app de antes (sin group), varios de la misma zona no se pisan", function()

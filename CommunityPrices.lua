@@ -179,8 +179,8 @@ end
 
 ---------------------------------------------------------------------------
 -- De dónde salen los precios y cuánto tienen, para la cabecera y las rutas. Los de la
--- comunidad se presentan como «de la app» (prices-from-app-label: que se note lo que
--- aporta tenerla), pero sin membresía, pagos ni enlaces
+-- comunidad, como «escaneo de otro jugador» (fresh-community-scan; antes «de la app»,
+-- prices-from-app-label), sin membresía, pagos ni enlaces
 ---------------------------------------------------------------------------
 -- Color por edad: verde si no está viejo (el corte de las opciones), amarillo < 24 h, gris más
 function CP.AgeColor(age)
@@ -189,13 +189,24 @@ function CP.AgeColor(age)
   return "|cff9d9d9d"
 end
 
--- «Precios: de la app · hace 25 min» o «Precios: tu escaneo · hace 3 h», con color
--- (sin escaneo: nil)
+-- «Precios de hace 25 min · escaneo de otro jugador» o «Precios de hace 3 h · tu escaneo», con
+-- color (fresh-community-scan: que se note que otro jugador escaneó hace poco; las mismas
+-- palabras que la web y la app). Sin escaneo: nil
 function CP.SourceText(scan)
   if type(scan) ~= "table" or not tonumber(scan.time) then return nil end
   local L = ES.L
-  local label = scan.community and L["Precios: de la app"] or L["Precios: tu escaneo"]
-  return CP.AgeColor(time() - scan.time) .. label .. ES.SEP .. ES.TimeAgo(scan.time) .. "|r"
+  local who = scan.community and L["escaneo de otro jugador"] or L["tu escaneo"]
+  return CP.AgeColor(time() - scan.time) .. string.format(L["Precios de %s"], ES.TimeAgo(scan.time)) .. ES.SEP .. who .. "|r"
+end
+
+-- Lo que dice el tooltip de un escaneo de otro jugador: fresco, que no hace falta escanear.
+-- Devuelve el texto y si es fresco
+function CP.CommunityTip(scan)
+  local L = ES.L
+  if time() - scan.time < CP.StaleSeconds() then
+    return L["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."], true
+  end
+  return L["Lo subió otro jugador de tu Casa de Subastas."], false
 end
 
 -- El tooltip del origen de los precios (en el GameTooltip ya abierto)
@@ -204,12 +215,11 @@ function CP.AddSourceTooltip(scan)
   local L = ES.L
   local n = tonumber(scan.unique) or 0
   if scan.community then
-    GameTooltip:AddLine(L["Precios de la app de Crafter's Journal"], 1, 0.82, 0)
-    GameTooltip:AddLine(string.format(L["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."], n),
-      0.8, 0.8, 0.8, true)
-    -- (con escalera de precios, community-price-ladder, solo faltan los vendedores: no se dice nada)
-    if (tonumber(scan.ladders) or 0) == 0 then
-      GameTooltip:AddLine(L["Escanea tú para tener también vendedores y escalera de precios."], 0.8, 0.8, 0.8, true)
+    local text, fresh = CP.CommunityTip(scan)
+    if fresh then
+      GameTooltip:AddLine(text, 0.5, 1, 0.5, true)
+    else
+      GameTooltip:AddLine(text, 0.8, 0.8, 0.8, true)
     end
   else
     GameTooltip:AddLine(L["Precios de tu escaneo"], 1, 0.82, 0)

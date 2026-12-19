@@ -1,5 +1,14 @@
 # Crafter's Journal
 
+## 0.80.1
+
+- **Prices: who scanned.** The header and the line above the Auction House button now say "Prices from 25 min ago · another player's scan" (or "· your scan"), green while they're under 6 h old: when another player scanned recently, there's no need to scan. Ages read in minutes, hours up to 48 h, then days.
+- **Farming counts only what you loot.** Your farming session no longer counts what you open or disenchant from your bags without the game saying where it came from (clams or boxes you bought, inside dungeons), nor loose money that didn't come from a loot window unless it's your share of a group's loot. Crafting, buying, mail, trading, the bank and quest rewards never counted.
+- **Farming: one session, one farm.** Each of your sessions now goes, whole, to the farm of the activity you looted most, with the others listed as "also"; before, a session was split across every activity.
+- **Farming: typical gold per hour.** Published farms show the median of their runs instead of the average, so one lucky or bad run doesn't move the headline. Items are valued at the vendor price recorded when they were looted or today's Auction House price, whichever is higher; rare drops still count.
+- **Farming: names in Spanish.** Creatures in farm names and creature lists show in Spanish when the addon is in Spanish.
+- **Farming: junkboxes.** Battered, Worn, Sturdy and Heavy Junkboxes are valued by what they hold.
+
 ## 0.80.0
 
 - **Make money: batches worth your time.** Each recipe in the batch now crafts a share of what really sells per day on your Auction House (from your scans), up to 40, instead of a fixed 10, and with "Invest at most" the batch keeps adding recipes while there's gold left instead of stopping at 8.

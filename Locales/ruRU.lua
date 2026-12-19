@@ -361,12 +361,13 @@ ES.Locales.ru = {
   -- HeaderUI
   ["Sin resultados"] = "Ничего не найдено",
   ["Idioma del addon"] = "Язык аддона",
-  ["Precios: de la app"] = "Цены: из приложения",
-  ["Precios: tu escaneo"] = "Цены: ваш скан",
-  ["Precios de la app de Crafter's Journal"] = "Цены из приложения Crafter's Journal",
+  -- fresh-community-scan: quién escaneó
+  ["Precios de %s"] = "Цены: %s",
+  ["escaneo de otro jugador"] = "скан другого игрока",
+  ["tu escaneo"] = "ваш скан",
+  ["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."] = "Его загрузил другой игрок вашего аукциона: сканировать не нужно.",
+  ["Lo subió otro jugador de tu Casa de Subastas."] = "Его загрузил другой игрок вашего аукциона.",
   ["Precios de tu escaneo"] = "Цены из вашего скана",
-  ["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."] = "Приложение для Windows приносит последний полный скан этого аукциона, которым поделился другой игрок. Предметов: %d.",
-  ["Escanea tú para tener también vendedores y escalera de precios."] = "Сканируйте сами, чтобы видеть также продавцов и лестницу цен.",
   ["Tu último escaneo completo de la Casa de Subastas. %d objetos."] = "Ваш последний полный скан аукциона. Предметов: %d.",
   -- voluntary-ah-scan: cuánto tienen los precios al abrir la AH
   ["Sin precios de esta Casa de Subastas"] = "Нет цен для этого аукциона",
@@ -1729,6 +1730,8 @@ ES.Locales.ru = {
   -- Farmeo: media, mejor farmeo y visor de farmeos del detalle (farm-detail-runs)
   ["Media de 1 farmeo"] = "Среднее по 1 фарму",
   ["Media de %d farmeos"] = "Среднее по %d фармам",
+  ["Mediana de 1 farmeo"] = "Медиана по 1 фарму",
+  ["Mediana de %d farmeos"] = "Медиана по %d фармам",
   ["Mejor farmeo"] = "Лучший фарм",
   ["Lo normal"] = "Обычно",
   ["Farmeo %d de %d"] = "Фарм %d из %d",
@@ -1749,7 +1752,7 @@ ES.Locales.ru = {
   ["Este farmeo aún no dice qué bichos se matan aquí."] = "Для этого фарма пока не указано, каких существ здесь убивают.",
   ["Graba una sesión nueva para ver aquí los bichos que matas."] = "Запишите новую сессию, чтобы видеть здесь существ, которых вы убиваете.",
   ["Sin datos de dónde salen los bichos que matas aquí."] = "Нет данных, где появляются существа, которых вы здесь убиваете.",
-  ["Este farmeo es de antes de guardar dónde matas: el mapa enseña dónde aparecen sus bichos."] = "Этот фарм записан до сохранения мест убийств: на карте показано, где появляются его существа.",
+  ["El mapa enseña dónde aparecen los bichos de este farmeo."] = "На карте показано, где появляются существа этого фарма.",
   ["No lo mataste en este farmeo."] = "В этом фарме не убит.",
   ["Puntos de aparición de los bichos de este farmeo."] = "Места появления мобов этого фарма.",
   ["Fuera de la zona de este farmeo."] = "Вне зоны этого фарма.",
@@ -1782,7 +1785,9 @@ ES.Locales.ru = {
   ["/h"] = "/ч",
   ["Valor/h"] = "Цена/ч",
   ["+%d más"] = "+%d ещё",
-  ["Aproximado: unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Приблизительно: сколько единиц выпадает за обыск, по опубликованному фарму или вашим сессиям. Стопка из нескольких считается несколько раз, до 100 %.",
+  ["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Сколько единиц выпадает за обыск, по опубликованному фарму или вашим сессиям. Стопка из нескольких считается несколько раз, до 100 %.",
+  ["Resto"] = "Остальное",
+  ["Lo que cae y no sale en la lista y la diferencia hasta el oro por hora, que es la mediana de los farmeos."] = "То, что выпадает, но не попало в список, и разница до золота в час — медианы фармов.",
   ["Vetas y hierbas (%d)"] = "Жилы и травы (%d)",
   ["Dónde salen (%d)"] = "Где появляются (%d)",
   -- Exportar la ruta a la web (Export.lua)

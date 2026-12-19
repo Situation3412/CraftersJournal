@@ -331,6 +331,118 @@ test("desencantar: no cuenta, ni su dinero va a mobs", function()
   expect_eq(next(cur.segs[1].acts), nil, "actividades")
 end)
 
+---------------------------------------------------------------------------
+-- Solo cuenta lo que despojas tú en el mundo (farm-only-own-loot, Bruno 12-19: «si
+-- crafteas algo con el contador activo, ¿te lo marca como farmeado? sería fácil hacer trampa»)
+---------------------------------------------------------------------------
+local DEEPROCK_SALT, CLAM = 8150, 7973
+
+-- Un botín cuyo origen el juego no dice (en mazmorras el GUID es secreto o no viene)
+local function LootNoSource(items, money)
+  LOOT.slots, LOOT.fishing = {}, false
+  if money then LOOT.slots[#LOOT.slots + 1] = { money = true, guid = nil } end
+  for _, it in ipairs(items) do LOOT.slots[#LOOT.slots + 1] = { itemID = it[1], qty = it[2] or 1, guid = nil } end
+  FireEvent("LOOT_READY", true)
+  for _, it in ipairs(items) do ChatLoot(it[1], it[2] or 1) end
+  if money then FireEvent("CHAT_MSG_MONEY", string.format(YOU_LOOT_MONEY, string.format(COPPER_AMOUNT, money))) end
+  FireEvent("LOOT_CLOSED")
+  LOOT.slots = {}
+end
+
+-- hooksecurefunc como el del juego: (tabla, nombre, f) o (nombre, f); f después del original
+local function HookSecure()
+  hooksecurefunc = function(t, name, fn)
+    if type(t) == "string" then t, name, fn = _G, t, name end
+    local orig = t[name]
+    rawset(t, name, function(...) local r = { orig(...) } fn(...) return unpack(r) end)
+  end
+  Farm.ResetItemUseHook()
+end
+
+test("fabricar con el contador en marcha no cuenta, aunque ese objeto esté en una ventana de botín", function()
+  local cur = Start()
+  LOOT_ITEM_CREATED_SELF = LOOT_ITEM_CREATED_SELF or "You create: %s."
+  LOOT_ITEM_CREATED_SELF_MULTIPLE = LOOT_ITEM_CREATED_SELF_MULTIPLE or "You create: %sx%d."
+  FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0-0-0-8150", 8150)
+  FireEvent("CHAT_MSG_LOOT", string.format(LOOT_ITEM_CREATED_SELF, Link(DEEPROCK_SALT)))
+  FireEvent("CHAT_MSG_LOOT", string.format(LOOT_ITEM_CREATED_SELF_MULTIPLE, Link(DEEPROCK_SALT), 5))
+  -- (con la sal en el cadáver sin coger: el «You create» no la confirma)
+  LOOT.slots = { { itemID = DEEPROCK_SALT, qty = 1, guid = CREATURE } }
+  FireEvent("LOOT_READY", true)
+  FireEvent("CHAT_MSG_LOOT", string.format(LOOT_ITEM_CREATED_SELF, Link(DEEPROCK_SALT)))
+  FireEvent("LOOT_CLOSED")
+  LOOT.slots = {}
+  expect_eq(next(cur.segs[1].acts), nil, "actividades")
+end)
+
+test("comprar, el correo, comerciar o el banco: sin ventana de botín no cuenta", function()
+  local cur = Start()
+  -- (comprar al vendedor y sacar del correo dan «You receive item»; la subasta, el comercio
+  -- y el banco no dicen nada en el chat de botín)
+  FireEvent("CHAT_MSG_LOOT", string.format(LOOT_ITEM_PUSHED_SELF, Link(SILK)))
+  ChatLoot(SILK, 20) -- (ni aunque el juego lo escribiera como botín)
+  expect_eq(next(cur.segs[1].acts), nil, "actividades")
+end)
+
+test("abrir de las bolsas algo comprado sin que el juego diga de dónde viene (mazmorra): no cuenta", function()
+  HookSecure()
+  local cur = Start()
+  BAGS = { [CLAM] = 3 }
+  C_Container.UseContainerItem(0, 1)
+  LootNoSource({ { 7974, 1 } }, 40)
+  expect_eq(next(cur.segs[1].acts), nil, "la almeja, ni su dinero")
+  -- (pasados ITEM_USE_WINDOW s, un cadáver sin origen claro vuelve a ser de un bicho)
+  Wait(Farm.ITEM_USE_WINDOW + 1)
+  LootNoSource({ { LINEN, 2 } })
+  expect_eq(Act(cur, TANARIS, "mobs").items[LINEN], 2, "el cadáver de después")
+  -- (y con el GUID claro de un bicho cuenta aunque acabes de abrir algo)
+  C_Container.UseContainerItem(0, 1)
+  Loot({ { SILK, 1 } })
+  expect_eq(Act(cur, TANARIS, "mobs").items[SILK], 1, "el bicho con su GUID")
+end)
+
+test("usar algo sin botín (una poción) no quita el cadáver de después", function()
+  HookSecure()
+  local cur = Start()
+  BAGS = { [929] = 2 }
+  local info = C_Container.GetContainerItemInfo
+  C_Container.GetContainerItemInfo = function(b, sl) local t = info(b, sl) if t then t.hasLoot = false end return t end
+  C_Container.UseContainerItem(0, 1)
+  LootNoSource({ { LINEN, 1 } })
+  expect_eq(Act(cur, TANARIS, "mobs").items[LINEN], 1, "cuenta")
+end)
+
+test("desencantar o forzar una cerradura sin origen del botín: no cuenta", function()
+  local cur = Start()
+  FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0-0-0-13262", 13262)
+  LootNoSource({ { STRANGE_DUST, 3 } })
+  FireEvent("UNIT_SPELLCAST_SUCCEEDED", "player", "Cast-3-0-0-0-1804", 1804)
+  LootNoSource({ { SILK, 2 } }, 25)
+  expect_eq(next(cur.segs[1].acts), nil, "actividades")
+end)
+
+test("dinero sin ventana de botín: solo «tu parte» en grupo cuenta", function()
+  local cur = Start()
+  FireEvent("CHAT_MSG_MONEY", string.format(YOU_LOOT_MONEY, string.format(COPPER_AMOUNT, 50)))
+  FireEvent("CHAT_MSG_MONEY", string.format(LOOT_MONEY_SPLIT, string.format(COPPER_AMOUNT, 30)))
+  expect_eq(next(cur.segs[1].acts), nil, "en solitario, nada")
+  IN_GROUP = true
+  FireEvent("CHAT_MSG_MONEY", string.format(YOU_LOOT_MONEY, string.format(COPPER_AMOUNT, 50)))
+  FireEvent("CHAT_MSG_MONEY", string.format(LOOT_MONEY_SPLIT, string.format(COPPER_AMOUNT, 30)))
+  expect_eq(Act(cur, TANARIS, "mobs").money, 30, "solo tu parte del grupo")
+end)
+
+test("un contenedor del mundo cuenta al cogerlo; su contenido al abrirlo, no (no se cuenta dos veces)", function()
+  HookSecure()
+  local cur = Start()
+  Loot({ { CLAM, 1 } })
+  expect_eq(Act(cur, TANARIS, "mobs").items[CLAM], 1, "la almeja")
+  BAGS = { [CLAM] = 1 }
+  C_Container.UseContainerItem(0, 1)
+  Loot({ { 7974, 1 } }, { guid = BAG_ITEM })
+  expect_eq(Act(cur, TANARIS, "mobs").items[7974], nil, "lo de dentro")
+end)
+
 test("el chat 2 s después de cerrar la ventana cuenta; a los 6 s, no", function()
   local cur = Start()
   Loot({ { LINEN, 1 } }, { chatDelay = 2 })
@@ -988,6 +1100,110 @@ test("paridad con la web: cada objeto y la sesión valen lo mismo que en /farms 
   expect_near(Farm.PerHour(value, 3600), 80003, 1e-6, "oro por hora del widget")
 end)
 
+-- (farm-median-latest-scan) Los mismos casos que «la portada es la mediana» de farm-value-parity.test.ts
+test("paridad con la web: la portada es la mediana de los farmeos (par, impar y sin farmeos)", function()
+  ParityPrices()
+  local function S(mph, items)
+    local out = {}
+    for i, it in ipairs(items) do out[i] = { itemID = it[1], perHour = it[2] } end
+    return { day = 20000, level = 60, seconds = 3600, moneyPerHour = mph, items = out }
+  end
+  -- 1570 (1000 + 10 × 57), 23750 (5000 + 18750), 2000, 4800 (2 × 2400)
+  local all = { S(1000, { { 4338, 10 } }), S(5000, { { 9641, 1 } }), S(2000, {}), S(0, { { 18083, 2 } }) }
+  local function F(samples)
+    return { mapID = 1446, hours = 4, moneyPerHour = 2000, items = { { itemID = 4338, perHour = 2.5 } }, samples = samples }
+  end
+  expect_near(ES.FarmData.PerHour(F(all)), 3400, 1e-6, "par: la media de los dos del medio")
+  expect_near(ES.FarmData.PerHour(F({ all[1], all[2], all[3] })), 2000, 1e-6, "impar: el del medio")
+  expect_near(ES.FarmData.PerHour(F({})), 2000 + 2.5 * 57, 1e-6, "sin farmeos: la media de antes")
+end)
+
+-- (farm-qa-fixes) Los mismos casos que farm-qa-fixes.test.ts de la web
+test("farm-qa-fixes 7: la mediana, con lo que cayó ÷ la duración, no con el por hora redondeado", function()
+  ParityPrices()
+  -- 1 en 3 h: 0,333…/h (redondeado, 0,3); el dinero suelto, 1000 en 3 h
+  local s = { day = 0, level = 50, seconds = 10800, moneyPerHour = 333, money = 1000,
+    items = { { itemID = 4338, perHour = 0.3, count = 1 } } }
+  expect_near(ES.FarmData.MedianPerHour({ samples = { s } }), 1000 / 3 + 57 / 3, 1e-6, "sin redondeo")
+  -- sin cantidad (app de antes): el por hora que trae
+  s.items[1].count, s.money = nil, nil
+  expect_near(ES.FarmData.MedianPerHour({ samples = { s } }), 333 + 0.3 * 57, 1e-6, "como antes")
+end)
+
+test("farm-addon-data-as-is: cada muestra con el vendedor que mandó su addon (paridad con la web)", function()
+  ParityPrices()
+  -- 1 de cada en 1 h. Sin `sell`: 9641 al vendedor de hoy (18750), 4338 a la AH neta (57)
+  local raw = { day = 0, level = 50, seconds = 3600, moneyPerHour = 0, money = 0, items = { { 9641, 1, 1 }, { 4338, 1, 1 } } }
+  expect_near(ES.FarmData.MedianPerHour({ samples = { ES.FarmData.Sample(raw) } }), 18750 + 57, 1e-6, "sin vendedor propio")
+  -- Con el suyo: 9641 a 100 (gana la AH neta, 4750) y 4338 a 60 (gana a la AH neta, 57)
+  raw.sell = { { 9641, 100 }, { 4338, 60 }, { "x", 3 } }
+  local s = ES.FarmData.Sample(raw)
+  expect_eq(s.sell[9641], 100, "se lee")
+  expect_near(ES.FarmData.MedianPerHour({ samples = { s } }), 4750 + 60, 1e-6, "con el suyo")
+  -- Sin tope de objetos
+  raw.items = {}
+  for i = 1, 60 do raw.items[i] = { 1000 + i, 1, 1 } end
+  expect_eq(#ES.FarmData.Sample(raw).items, 60, "todos los objetos")
+end)
+
+test("one-session-one-farm: la sesión entera va al farmeo de su actividad principal (como la web)", function()
+  expect_eq(Farm.MainActivity({ segs = { { acts = { mobs = { loots = 52 }, pickpocket = { loots = 606 }, chests = { loots = 58 } } } } }),
+    "pickpocket", "la de más botines")
+  expect_eq(Farm.MainActivity({ segs = { { acts = { mobs = { loots = 18 }, skinning = { loots = 18 } } } } }),
+    "skinning", "empatadas, en el orden de la web")
+  local farm = Farm.DB()
+  expect(farm, "sin base de farmeo")
+  if not farm then return end
+  local sessions, totals = farm.sessions, farm.totals
+  farm.sessions, farm.totals = { { started = 1, ended = 3601, segs = { { mapID = 1446, zone = "Tanaris", time = 3600, acts = {
+    pickpocket = { money = 1000, loots = 600, items = { [5432] = 2 } },
+    mobs = { money = 500, loots = 50, items = { [4338] = 3 } },
+    chests = { money = 0, loots = 58, items = { [11966] = 1 } } } } } } }, {}
+  local rows = {}
+  for _, r in ipairs(Farm.Zones()) do if r.mapID == 1446 then rows[#rows + 1] = r end end
+  farm.sessions, farm.totals = sessions, totals
+  expect_eq(#rows, 1, "un solo farmeo")
+  expect_eq(rows[1] and rows[1].activity, "pickpocket", "el de robar")
+  expect_eq(rows[1] and rows[1].money, 1500, "con el dinero de todas")
+  expect_eq(rows[1] and rows[1].items[4338], 3, "y lo que cayó de los bichos")
+  expect_eq(rows[1] and rows[1].items[11966], 1, "y de los cofres")
+end)
+
+test("farm-qa-fixes 5: en un farmeo, lo que el spot no lista solo es «raro» si cayó menos de 5 veces; «Resto» cierra la tabla", function()
+  local common = { [4338] = true, [9641] = false }
+  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 8), false, "8 veces: no")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 2589, 2), true, "2 veces: sí")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = 1446 }, common, 9641, 9), true, "el spot lo da por raro")
+  expect_eq(ES.FarmData.RunItemRare({ mapID = -209 }, common, 2589, 2), false, "en mazmorras, nada")
+  local model = { spot = { community = {} }, figures = { perHour = 1570, moneyPerHour = 1000 },
+    items = { { itemID = 4338, value = 380 } } }
+  expect_near(ES.FarmUI.LootRest(model), 190, 1e-9, "lo que falta para el titular")
+  model.figures.perHour = 1380.4
+  expect_eq(ES.FarmUI.LootRest(model), nil, "menos de 1 cobre: sin fila")
+  model.spot.community = nil
+  model.figures.perHour = 5000
+  expect_eq(ES.FarmUI.LootRest(model), nil, "lo tuyo: sin fila")
+end)
+
+test("farm-qa-fixes 4: las criaturas, con su nombre en español (QuestieDB)", function()
+  ES:SetLanguage("es")
+  expect_eq(ES:NpcName(3099, "Dire Mottled Boar"), "Jabalí jaspeado feroz", "por la criatura")
+  expect_eq(ES:NpcLabel("Dire Mottled Boar"), "Jabalí jaspeado feroz", "el farmeo padre, por el nombre")
+  expect_eq(ES:NpcLabel("Mi farmeo"), "Mi farmeo", "lo que no es una criatura, tal cual")
+  ES:SetLanguage("en")
+  expect_eq(ES:NpcName(3099, "Dire Mottled Boar"), "Dire Mottled Boar", "en inglés, el de siempre")
+  expect_eq(ES:NpcLabel("Dire Mottled Boar"), "Dire Mottled Boar", "y el padre")
+  ES:SetLanguage("es")
+end)
+
+test("farm-qa-fixes 16: con un solo farmeo no hay «Mejor farmeo»", function()
+  local d = { tileBest = {}, tileMoney = {}, tileRare = {} }
+  local model = { figures = {}, samples = { best = 3000, total = 1, bestRun = { day = 0 } } }
+  expect_eq(#ES.FarmUI.SmallTiles(d, model), 0, "uno solo")
+  model.samples.total = 2
+  expect_eq(ES.FarmUI.SmallTiles(d, model)[1][1], d.tileBest, "con dos, sí")
+end)
+
 test("paridad con la web: los raros suman; en una mazmorra ni se marcan", function()
   ParityPrices()
   -- 2 h; el amuleto (1 en total) y los guantes (2) serían raros fuera de una mazmorra
@@ -1038,6 +1254,12 @@ test("una caja que se abre vale lo que trae de media, no su precio (container-co
   SetPrice(4339, 2000)
   expect(Farm.ItemValue(21228) > 1500, "la Mithril Bound Trunk ya no vale 0")
   ES.Data.Containers[BOX] = nil
+  -- (QA 12-19) Las cajas de chatarra de robar bolsillos, por su contenido: los venenos sí; la Teebu's
+  -- Blazing Longsword del 0,1 %, no como si saliera una de cada tres
+  local heavy = ES.Data.Containers[16885]
+  expect(heavy and (heavy.i[5173] or 0) > 0.5, "Heavy Junkbox: Deathweed")
+  expect(heavy and heavy.i[1728] == nil, "Heavy Junkbox: sin la Teebu's")
+  expect(ES.Data.Containers[16884], "Sturdy Junkbox")
 end)
 
 test("con 40 s no hay oro por hora; con 60 s sí", function()
@@ -2243,9 +2465,10 @@ test("orden de los spots: por oro por hora (tu zona delante) o por el farmeo má
   local c = Community(3)
   -- (el 1 da más oro y es el más viejo; el 3, el que menos y el más reciente; el 2, sin muestras)
   c.farms[1].moneyPerHour, c.farms[2].moneyPerHour, c.farms[3].moneyPerHour = 9000, 5000, 1000
-  local function Sample(day) return { day = day, level = 60, seconds = 3600, moneyPerHour = 100, items = {} } end
-  c.farms[1].samples = { Sample(NOW - 30 * 86400), Sample(NOW - 20 * 86400) }
-  c.farms[3].samples = { Sample(NOW - 86400) }
+  -- (farm-median-latest-scan: la portada es la mediana de sus farmeos, que dan lo mismo que el spot)
+  local function Sample(day, mph) return { day = day, level = 60, seconds = 3600, moneyPerHour = mph, items = {} } end
+  c.farms[1].samples = { Sample(NOW - 30 * 86400, 900000), Sample(NOW - 20 * 86400, 900000) }
+  c.farms[3].samples = { Sample(NOW - 86400, 1000) }
   SetPlayerMap(TANARIS)
   local function Keys(list)
     local t = {}
@@ -2857,7 +3080,7 @@ test("detalle: un pin por sitio en el mapa grande, con su tooltip y coordenadas,
   ResetTooltip()
   FarmUI.HoverPin(d, pin.px + 1, pin.py)
   local tip = table.concat(TOOLTIP, "\n")
-  for _, want in ipairs({ "Glasshide Basilisk", "Coordenadas: 40.0, 60.0", "Nivel 44-46", "10 despojos", "Suelta de lo que cae aquí:", "Linen Cloth" }) do
+  for _, want in ipairs({ "Basilisco Cristaldermo", "Coordenadas: 40.0, 60.0", "Nivel 44-46", "10 despojos", "Suelta de lo que cae aquí:", "Linen Cloth" }) do
     expect(tip:find(want, 1, true), "falta en el tooltip «%s»:\n%s", want, tip)
   end
   -- (el marco del ratón usa el cursor: en los marcos simulados el mapa está en 100, 100,
@@ -2867,7 +3090,7 @@ test("detalle: un pin por sitio en el mapa grande, con su tooltip y coordenadas,
   d.hoverPin = nil
   d.hover:GetScript("OnEnter")(d.hover)
   d.hover:GetScript("OnUpdate")(d.hover, 1)
-  expect(table.concat(TOOLTIP, "\n"):find("Glasshide Basilisk", 1, true), "tooltip desde el cursor")
+  expect(table.concat(TOOLTIP, "\n"):find("Basilisco Cristaldermo", 1, true), "tooltip desde el cursor")
   d.hover:GetScript("OnLeave")(d.hover)
   expect_eq(d.hover:GetScript("OnUpdate"), nil, "deja de mirar al salir")
   GetCursorPosition = function() return 0, 0 end
@@ -2886,7 +3109,7 @@ test("detalle: un pin por sitio en el mapa grande, con su tooltip y coordenadas,
   expect(d.mapNote:GetText():find("Puntos de aparición de los bichos", 1, true), "nota: %s", d.mapNote:GetText())
   -- La lista de bichos y la tabla de lo que cae
   expect(d.mobRows[1]:IsShown(), "la fila del basilisco")
-  expect_eq(d.mobRows[1].cols[1]:GetText(), "Glasshide Basilisk", "su nombre")
+  expect_eq(d.mobRows[1].cols[1]:GetText(), "Basilisco Cristaldermo", "su nombre")
   expect_eq(d.mobRows[1].cols[2]:GetText(), "44-46", "sus niveles")
   expect_eq(d.mobRows[1].cols[3]:GetText(), "10 despojos", "tus despojos")
   expect(d.lootRows[1]:IsShown() and d.lootRows[2]:IsShown(), "lo que cae: dos filas")
@@ -2930,7 +3153,7 @@ test("detalle: anillos solo de los bichos que despojaste; los que no tienen siti
   local m = d.model
   local names = {}
   for i, mob in ipairs(m.mobs) do names[i] = mob.name .. "=" .. mob.kills .. "/" .. #mob.points / 2 end
-  expect_eq(table.concat(names, ","), "Glasshide Basilisk=8/1,#999=3/0,Devilsaur=2/0", "los despojados, del que más al que menos")
+  expect_eq(table.concat(names, ","), "Basilisco Cristaldermo=8/1,#999=3/0,Devilsaur=2/0", "los despojados, del que más al que menos")
   expect_eq(d.pinsShown, 1, "solo el pin del basilisco (ni el Sand Skitterer ni el Dune Smasher)")
   for i = 1, d.pinsShown do expect_eq(d.pins[i].mob.id, BASILISK, "pin " .. i) end
   expect_eq(m.mobs[3].minLevel, 52, "el de otra zona, con sus niveles")
@@ -2971,7 +3194,7 @@ test("detalle: spot de bichos de la comunidad, con sus mobs (A3): anillos y desp
   expect_eq(m.source, "community", "de la comunidad")
   local names = {}
   for i, mob in ipairs(m.mobs) do names[i] = mob.name .. "=" .. mob.perHour .. "/" .. #mob.points / 2 end
-  expect_eq(table.concat(names, ","), "Glasshide Basilisk=30.5/1,Sand Skitterer=12/1,#999=4/0", "del que más al que menos")
+  expect_eq(table.concat(names, ","), "Basilisco Cristaldermo=30.5/1,Sand Skitterer=12/1,#999=4/0", "del que más al que menos")
   expect_eq(m.mobs[1].kills, nil, "no son despojos tuyos")
   expect_eq(m.listNote, nil, "sin nota en la lista")
   expect_eq(d.pinsShown, 2, "pines de los dos con sitios")
@@ -3715,10 +3938,11 @@ test("detalle: los raros dicen solo «raro» (farm-confidence-levels), con «~»
   expect(rare, "falta la fila rara con «raro»")
   expect(not rare.cols[1]:GetText():find("orientativo", 1, true), "sigue «orientativo»: %s", rare.cols[1]:GetText())
   expect(rare.cols[1]:GetText():find(ES.SEP .. "raro|r", 1, true), "la etiqueta es «raro»: %s", rare.cols[1]:GetText())
-  expect(rare.cols[2]:GetText():find("~", 1, true), "por hora del raro sin «~»: %s", rare.cols[2]:GetText())
-  expect(rare.cols[4]:GetText():find("~", 1, true), "valor del raro sin «~»: %s", rare.cols[4]:GetText())
+  -- (farm-qa-fixes 8) sin «~»: los raros ya van marcados
+  expect(not rare.cols[2]:GetText():find("~", 1, true), "por hora del raro con «~»: %s", rare.cols[2]:GetText())
+  expect(not rare.cols[4]:GetText():find("~", 1, true), "valor del raro con «~»: %s", rare.cols[4]:GetText())
   expect(normal and not normal.cols[2]:GetText():find("~", 1, true), "la fila normal lleva «~»")
-  expect(DetailText():find("~", 1, true), "En raros sin «~»")
+  expect(not DetailText():find("~", 1, true), "En raros con «~»")
   -- La ayuda de la cabecera: sin «orientativas»
   local head = d.lootHead[1]
   ResetTooltip()
@@ -3797,7 +4021,7 @@ local function WithSamples(samples)
   return c.farms[1]
 end
 
-test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 40 objetos (farm-run-totals)", function()
+test("muestras: se leen de A3; las rotas se saltan; como mucho 30, con todos sus objetos (farm-addon-data-as-is)", function()
   Prices()
   local many = {}
   for i = 1, 40 do
@@ -3817,7 +4041,7 @@ test("muestras: se leen de A3; las rotas se saltan; como mucho 30 y 40 objetos (
   local f = ES.FarmData.Read().farms[1]
   expect_eq(#f.samples, 30, "como mucho 30")
   expect_eq(f.samples[1].day, many[1].day, "en el orden del archivo (la más reciente primero)")
-  expect_eq(#f.samples[1].items, 40, "como mucho 40 objetos")
+  expect_eq(#f.samples[1].items, 50, "todos los objetos, sin tope")
   expect_eq(f.samples[1].items[2].count, 6, "con la cantidad de la sesión")
   expect_eq(f.samples[2].day, many[7].day, "las rotas (2 a 6) se saltan")
   expect_eq(#f.samples[2].items, 1, "solo el objeto con forma")
@@ -3873,7 +4097,9 @@ test("farmeos: oro por hora con tus precios, raros incluidos; por oro o por fech
   expect_eq(#r1.items, 3, "cuero, seda y lino")
   local byID = {}
   for _, it in ipairs(r1.items) do byID[it.itemID] = it end
-  expect(not byID[LIGHT_LEATHER].rare and byID[SILK].rare and byID[LINEN].rare, "raros marcados")
+  -- (farm-qa-fixes 5) lo que el spot no lista solo es raro si cayó menos de 5 veces en el farmeo
+  expect(not byID[LIGHT_LEATHER].rare and byID[SILK].rare, "raros marcados")
+  expect_eq(byID[LINEN].rare, byID[LINEN].count < 5, "el lino, por lo que cayó")
   expect_eq(byID[LIGHT_LEATHER].perHour, 20, "por hora, el de la muestra")
   expect_eq(r1.moneyPerHour, 1000, "dinero suelto de la muestra")
   local d = ES.FarmData.Runs(f, "date")
@@ -3971,7 +4197,7 @@ test("detalle: casillas «Media de N farmeos» y «Mejor farmeo», sin repetir e
   expect(d.tileAvg:IsShown() and d.tileBest:IsShown(), "las dos casillas")
   -- (la maqueta) «Oro por hora» y, debajo de la cifra, «Lo normal · Media de N farmeos»
   expect_eq(d.tileAvg.label:GetText(), "Oro por hora", "el título de la casilla grande")
-  expect(d.tileAvg.note:GetText():find("Media de 14 farmeos", 1, true), "con cuántos farmeos: %s", d.tileAvg.note:GetText())
+  expect(d.tileAvg.note:GetText():find("Mediana de 14 farmeos", 1, true), "con cuántos farmeos: %s", d.tileAvg.note:GetText())
   expect(d.tileAvg.value:GetText():find(ES.Money(math.floor(m.figures.perHour + 0.5)), 1, true),
     "la media es el oro por hora del spot: %s", d.tileAvg.value:GetText())
   -- (la fecha entera, debajo en gris, farm-best-run-medal)
@@ -4167,7 +4393,7 @@ test("visor: cada objeto con la cantidad de toda la sesión, por hora y lo que v
   FarmUI.CloseDetail()
 end)
 
-test("mejor farmeo: lo que ganó su día en tu AH, con la fecha y lo que valdría hoy (farm-best-run-then)", function()
+test("mejor farmeo: el que más vale con el último escaneo, aunque traiga lo de su día (farm-median-latest-scan)", function()
   Prices()
   local ah = ES:RealmKey()
   -- La 1: hoy 1000/h, su día 9000/h. La 2: hoy 3000/h, su día 2000/h. La 3: sin valor de su día (otra AH)
@@ -4179,35 +4405,20 @@ test("mejor farmeo: lo que ganó su día en tu AH, con la fecha y lo que valdrí
   local f = ES.FarmData.Read().farms[1]
   expect_eq(f.samples[2].perHourThen[ah], 2000, "se lee")
   expect(f.samples[2].perHourThen[5] == nil and f.samples[2].perHourThen.x == nil, "lo que no tiene forma se salta")
+  -- (farm-median-latest-scan, Bruno 12-19: «cada objeto se valora siempre con el último escaneo») lo de
+  -- su día ya no cuenta: el mejor es el que más vale hoy, sin «hoy vale» ni «ese día»
   local s = ES.FarmData.Runs(f)
-  expect_eq(s.best, 9000, "el mejor es el que más ganó su día")
-  expect_eq(s.bestRun.day, f.samples[1].day, "la 1")
-  expect(s.bestRun.best and not s.rows[1].best, "la etiqueta va en la 1, aunque por oro de hoy va la 2")
-  expect_eq(s.rows[1].perHour, 3000, "el visor sigue por el oro de hoy")
-  -- En el detalle: «Mejor farmeo · fecha», su día y debajo lo de hoy; las casillas, más altas
+  expect_eq(s.best, 3000, "el mejor es el que más vale hoy")
+  expect_eq(s.bestRun.day, f.samples[2].day, "la 2")
+  expect(s.rows[1].best, "la etiqueta va en la primera por oro")
   local key = (TANARIS + 1) .. ":skinning"
   FarmUI.OpenDetail(key)
   OpenPage("farm")
   local d = ES:GetMainFrame().pages.farm.detail
   expect_eq(d.tileBest.label:GetText(), "Mejor farmeo", "la etiqueta, sola")
-  expect(d.tileBest.value:GetText():find(ES.Money(9000), 1, true), "su día: %s", d.tileBest.value:GetText())
-  expect(d.tileBest.note:IsShown() and d.tileBest.note:GetText():find(FarmUI.SampleDay(f.samples[1].day), 1, true),
-    "la fecha entera en la nota: %s", tostring(d.tileBest.note:GetText()))
-  -- (la maqueta: en la casilla, solo la fecha; lo que vale hoy, en su tooltip)
-  expect(d.tileBest.tip and d.tileBest.tip:find(ES.Money(1000), 1, true), "hoy, en el tooltip: %s", tostring(d.tileBest.tip))
-  ResetTooltip()
-  d.tileBest:GetScript("OnEnter")(d.tileBest)
-  expect(table.concat(TOOLTIP, "\n"):find("hoy vale", 1, true), "tooltip del mejor: %s", table.concat(TOOLTIP, "\n"))
-  expect(not d.tileAvg.note:GetText():find("hoy", 1, true), "la media, sin «hoy»")
-  -- El visor: «ese día» en la línea del farmeo que lo trae
-  FarmUI.RunIndex(1)
-  expect(d.runInfo:GetText():find(ES.Money(2000), 1, true), "ese día en el visor: %s", d.runInfo:GetText())
-  FarmUI.CloseDetail()
-  -- Sin perHourThen (servidor o app de antes): como antes, el de hoy, sin nota
-  WithSamples({ RawSample(1, 1000, 0), RawSample(2, 3000, 0) })
-  FarmUI.OpenDetail(key)
   expect(d.tileBest.value:GetText():find(ES.Money(3000), 1, true), "el de hoy: %s", d.tileBest.value:GetText())
-  expect_eq(d.tileBest.note:GetText(), FarmUI.SampleDay(ES.FarmData.Read().farms[1].samples[2].day), "solo la fecha")
+  expect_eq(d.tileBest.note:GetText(), FarmUI.SampleDay(f.samples[2].day), "solo la fecha")
+  expect_eq(d.tileBest.tip, nil, "sin «hoy vale»")
   FarmUI.RunIndex(1)
   expect(not d.runInfo:GetText():find("ese día", 1, true), "sin «ese día»: %s", d.runInfo:GetText())
   FarmUI.CloseDetail()
@@ -4250,7 +4461,6 @@ test("ficha: las tres casillas pequeñas en una fila, con la fecha entera y sin 
     FarmUI.OpenDetail(key)
     expect(d.tileBest:IsShown() and d.tileMoney:IsShown() and d.tileRare:IsShown(), "%s: las tres casillas", lang)
     expect_eq(d.tileBest.note:GetText(), day, lang .. ": la fecha entera, sola")
-    expect(d.tileBest.tip and d.tileBest.tip:find(ES.L["hoy vale %s"]:gsub("%%s.*", ""), 1, true), "%s: «hoy», en el tooltip", lang)
     local p2, p3 = rawget(d.tileMoney, "_points")[1], rawget(d.tileRare, "_points")[1]
     expect(p2[2] == d.tileBest and p3[2] == d.tileMoney, "%s: en una fila", lang)
     for _, t in ipairs(tiles) do
@@ -4811,7 +5021,7 @@ test("detalle: el mapa enseña las muertes del farmeo del visor y cambia con él
   expect_eq(d.pinsShown, 2, "dos muertes")
   expect_near(d.pins[1].x, 0.1, 0.0001, "la primera, en su sitio")
   expect_near(d.pins[2].y, 0.25, 0.0001, "la segunda, en el suyo")
-  expect_eq(d.pins[1].mob.name, "Glasshide Basilisk", "del basilisco")
+  expect_eq(d.pins[1].mob.name, "Basilisco Cristaldermo", "del basilisco (en español, farm-qa-fixes 4)")
   expect(d.mapNote:GetText():find("dónde se mató cada bicho en este farmeo", 1, true), "nota: %s", d.mapNote:GetText())
   expect_eq(#d.model.paths, 1, "solo el recorrido de esa sesión")
   expect_eq(d.model.paths[1].points[1], 0.1, "el suyo")

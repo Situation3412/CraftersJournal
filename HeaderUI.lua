@@ -423,7 +423,7 @@ function ES:CreateHeader(f)
   scan:SetEnabled(false)
   f.scanButton = scan
 
-  -- "Precios: tu escaneo · hace 3 min", en pequeño a la izquierda del botón; se actualiza cada 30 s
+  -- "Precios de hace 3 min · tu escaneo", en pequeño a la izquierda del botón; se actualiza cada 30 s
   f.lastScan = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   f.lastScan:SetPoint("RIGHT", scan, "LEFT", -10, 0)
   f.lastScan:SetWidth(275) -- cabe "Cancelado · último: hace 2 días" (y en ruso)

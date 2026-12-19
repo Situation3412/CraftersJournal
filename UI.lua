@@ -75,11 +75,13 @@ function ES.MoneyInline(copper, offsetY)
   return table.concat(parts, " ")
 end
 
+-- «hace unos segundos», «hace 25 min», «hace 30 h» (hasta 48 h), «hace 3 días»; siempre hacia abajo. El mismo
+-- formato que la web y la app (fresh-community-scan): con el corte en 48 h nunca sale «hace 1 días»
 local function TimeAgo(t)
   local d = time() - t
   if d < 60 then return L["hace unos segundos"] end
   if d < 3600 then return string.format(L["hace %d min"], math.floor(d / 60)) end
-  if d < 86400 then return string.format(L["hace %d h"], math.floor(d / 3600)) end
+  if d < 48 * 3600 then return string.format(L["hace %d h"], math.floor(d / 3600)) end
   return string.format(L["hace %d días"], math.floor(d / 86400))
 end
 ES.TimeAgo = TimeAgo -- (también el estado de los precios al anunciar, Ledger.lua)
@@ -1139,7 +1141,7 @@ function ES:UpdatePostStatus()
   end
 end
 
--- "Precios: tu escaneo · hace 3 min" junto al botón (de la AH activa)
+-- "Precios de hace 3 min · tu escaneo" junto al botón (de la AH activa)
 function ES:UpdateLastScan()
   if not main or not main.lastScan then return end
   local key = self:RealmKey()
@@ -1157,14 +1159,14 @@ function ES:UpdateLastScan()
     main.lastScan:SetText("|cffffd100" .. text .. "|r")
   elseif fail and scan then
     -- El último intento no acabó: que "hace 2 días" no parezca un escaneo perdido. Y, al
-    -- lado, de dónde salen los precios: «Cancelado · Precios: de la app · hace 38 min»
+    -- lado, de dónde salen los precios: «Cancelado · Precios de hace 38 min · escaneo de otro jugador»
     -- (Bruno 18-12: antes «Cancelado · último: hace 38 min» tapaba que eran de la app)
     main.lastScan:SetText("|cffff9933" .. L["Cancelado"] .. ES.SEP .. "|r" .. self.CommunityPrices.SourceText(scan))
     tipScan = scan
   elseif fail then
     main.lastScan:SetText("|cffff9933" .. L["Cancelado · último: "] .. (scan and TimeAgo(scan.time) or L["nunca"]) .. "|r")
   else
-    -- «Precios: de la app · hace 25 min» / «Precios: tu escaneo · hace 3 h», con color
+    -- «Precios de hace 25 min · escaneo de otro jugador» / «Precios de hace 3 h · tu escaneo», con color
     -- por edad; el ratón dice de dónde salen (change community-prices-source)
     main.lastScan:SetText(self.CommunityPrices.SourceText(scan) or L["Sin escanear"])
     tipScan = scan
@@ -1196,7 +1198,7 @@ function ES:OnAuctionHouseShow()
     ahButton:SetSize(280, 24)
     ahButton:SetPoint("BOTTOMRIGHT", ahFrame, "TOPRIGHT", 0, 2)
     -- Abre el addon siempre; escanea solo si hace falta y se puede (ES:AHButtonScans:
-    -- precios de más de 2 h o ninguno, sin escaneo en curso ni el límite de 15 min).
+    -- precios de 6 h o más o ninguno, sin escaneo en curso ni el límite de 15 min).
     -- Con precios recientes solo abre el addon (open-ah-without-scan: Bruno lo pulsaba
     -- para abrir el addon y lanzaba un escaneo con precios de 20 min de la app)
     ahButton:SetScript("OnClick", function()
@@ -1208,12 +1210,15 @@ function ES:OnAuctionHouseShow()
     ahButton:SetScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
       GameTooltip:AddLine("Crafter's Journal")
-      local _, _, stale = ES:ScanFreshness()
+      local scan, _, stale = ES:ScanFreshness()
       local mode = ES:AHButtonScanMode()
       if mode == "never" then
         GameTooltip:AddLine(L["Abre Crafter's Journal. Para escanear, usa Escanear en la cabecera del addon (lo has elegido en las opciones)."], 1, 1, 1, true)
       elseif stale or mode == "always" then
         GameTooltip:AddLine(L["Descarga todas las subastas y muestra el análisis."], 1, 1, 1, true)
+      elseif scan and scan.community then
+        -- (fresh-community-scan) Con el escaneo fresco de otro jugador no se habla de escanear:
+        -- lo dice ES:AddScanNeedTooltip, debajo
       else
         GameTooltip:AddLine(L["Abre Crafter's Journal. Con precios recientes no escanea: si quieres escanear igual, usa Escanear en la cabecera del addon."], 1, 1, 1, true)
       end
@@ -1370,6 +1375,9 @@ function ES:AddScanNeedTooltip()
     GameTooltip:AddLine(L["No hay precios de esta Casa de Subastas: escanea para tenerlos."], 1, 0.82, 0, true)
   elseif stale then
     GameTooltip:AddLine(string.format(L["Precios de %s: escanea para actualizarlos."], ES.TimeAgo(scan.time)), 1, 0.82, 0, true)
+  elseif scan.community then
+    -- (fresh-community-scan) Otro jugador escaneó hace poco: que se note que no hace falta
+    GameTooltip:AddLine((self.CommunityPrices.CommunityTip(scan)), 0.5, 1, 0.5, true)
   else
     GameTooltip:AddLine(string.format(L["Los precios tienen menos de %s: no hace falta escanear."], ES.ScanStaleText()),
       0.5, 1, 0.5, true)

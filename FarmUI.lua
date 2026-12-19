@@ -345,7 +345,7 @@ function FarmUI.ActivitiesName(spot)
   for _, a in ipairs(spot.also or {}) do names[#names + 1] = FarmUI.ActivityName(a) end
   -- El farmeo padre (farm-parent-groups): «Bichos · Jadefire Satyr»
   local text = table.concat(names, " + ")
-  if spot.groupName then text = text .. ES.SEP .. spot.groupName end
+  if spot.groupName then text = text .. ES.SEP .. ES:NpcLabel(spot.groupName) end
   -- (farm-dungeons) «Mazmorra · Bichos»
   if type(spot.mapID) == "number" and spot.mapID < 0 then text = L["Mazmorra"] .. ES.SEP .. text end
   return text
@@ -1438,7 +1438,7 @@ function FarmUI.Detail(spotOrKey, mode)
   local f, row = spot.community, spot.own
   local own = Farm.SpotLoots(spot.mapID, spot.activity)
   local d = { spot = spot, key = spot.key, mapID = spot.mapID, activity = spot.activity,
-    zone = Farm.ZoneName(spot.mapID, row and row.zone) .. (spot.groupName and (ES.SEP .. spot.groupName) or ""),
+    zone = Farm.ZoneName(spot.mapID, row and row.zone) .. (spot.groupName and (ES.SEP .. ES:NpcLabel(spot.groupName)) or ""),
     here = spot.here, weekly = spot.weekly,
     source = (f and row) and "both" or (f and "community" or "own"), note = spot.note }
   -- Lo de la comunidad: popular (true) o aún no (false; nuevo o probado, farm-confidence-levels); lo tuyo solo, nil
@@ -1627,7 +1627,7 @@ function FarmUI.ApplyRunKills(model)
       for i = 1, #p - 1, 2 do all[#all + 1] = { x = p[i], y = p[i + 1], mob = mob } end
     end
     if #all == 0 then
-      model.mapNote = model.mapNote or L["Este farmeo es de antes de guardar dónde matas: el mapa enseña dónde aparecen sus bichos."]
+      model.mapNote = model.mapNote or L["El mapa enseña dónde aparecen los bichos de este farmeo."]
       return false
     end
     local n = FarmData.ApproxCount(run.seconds, model.figures and model.figures.lootsPerHour)
@@ -1917,7 +1917,7 @@ local function CreateDetail(page)
     return p
   end
   d.lootPanel, d.mobPanel = Panel(), Panel()
-  d.lootRows, d.mobRows, d.lootHead, d.lootMore = {}, {}, {}, {}
+  d.lootRows, d.mobRows, d.lootHead, d.lootMore, d.lootRest = {}, {}, {}, {}, {}
   d.lootTitle, d.mobTitle = d.lootPanel.title, d.mobPanel.title
   d.mobNote = Label(d.mobPanel, "", "GameFontDisableSmall")
   d.mobNote:SetJustifyH("LEFT")
@@ -2215,6 +2215,18 @@ function FarmUI.FigureRows(model)
   return rows
 end
 
+-- (farm-qa-fixes 5) Lo que le falta a «Lo que cae» para sumar el oro por hora (cobre/h, puede ser
+-- negativo), o nil: solo en un farmeo de la comunidad con farmeos y precios, y si es de 1 cobre o más
+function FarmUI.LootRest(model)
+  local fg = model and model.figures
+  if not (fg and fg.perHour and model.spot and model.spot.community) then return nil end
+  local sum = fg.moneyPerHour or 0
+  for _, it in ipairs(model.items or {}) do sum = sum + (it.value or 0) end
+  local rest = fg.perHour - sum
+  if math.abs(rest) < 1 then return nil end
+  return rest
+end
+
 -- Las casillas pequeñas que tocan (elevate-farm-ui, la maqueta), en orden y en una fila:
 -- { tile, etiqueta, valor, nota gris, tooltip }: el mejor farmeo con su fecha, el dinero suelto
 -- por hora y los raros, que no cuentan en el oro por hora
@@ -2222,13 +2234,14 @@ function FarmUI.SmallTiles(d, model)
   local fg, s = model.figures, model.samples
   local out = {}
   local function Short(copper) return ES.Money(math.floor(copper + 0.5)) end
-  if s and s.best then
+  -- (farm-qa-fixes 16) con un solo farmeo no hay «mejor»
+  if s and s.best and (s.total or 0) > 1 then
     local run = s.bestRun
     local tip = run and run.perHourThen and string.format(L["hoy vale %s"], PerHourText(run.perHour)) or nil
     out[#out + 1] = { d.tileBest, L["Mejor farmeo"], Short(s.best), run and FarmUI.SampleDay(run.day) or "", tip }
   end
   if (fg.moneyPerHour or 0) > 0 then out[#out + 1] = { d.tileMoney, L["Dinero suelto"], Short(fg.moneyPerHour), L["por hora"] } end
-  if fg.rarePerHour then out[#out + 1] = { d.tileRare, L["En raros"], "~" .. Short(fg.rarePerHour), L["ya sumados"] } end
+  if fg.rarePerHour then out[#out + 1] = { d.tileRare, L["En raros"], Short(fg.rarePerHour), L["ya sumados"] } end
   return out
 end
 
@@ -2247,7 +2260,10 @@ local function PaintFigures(d, model)
     t.label:SetText(L["Oro por hora"])
     t.value:SetText(PerHourText(fg.perHour))
     local range = s and s.range
-    local count = n == 1 and L["Media de 1 farmeo"] or string.format(L["Media de %d farmeos"], n)
+    -- (farm-median-latest-scan) lo de la comunidad con farmeos: la mediana; lo tuyo: la media
+    local median = model.spot.community and FarmData.MedianPerHour(model.spot.community)
+    local count = median and (n == 1 and L["Mediana de 1 farmeo"] or string.format(L["Mediana de %d farmeos"], n))
+      or (n == 1 and L["Media de 1 farmeo"] or string.format(L["Media de %d farmeos"], n))
     local normal = range and (L["Lo normal"] .. ": " .. ES.Money(math.floor(range.min + 0.5)) .. " – " .. PerHourText(range.max))
     local lines = normal and FarmUI.FitTileLabel(t.note, normal, count, colW - 16) or 1
     if not normal then t.note:SetText(count) end
@@ -2467,7 +2483,7 @@ local function PaintLoot(d, model, top)
     GameTooltip:SetOwner(frame, "ANCHOR_TOP")
     if hasDrop then
       GameTooltip:AddLine(L["Por despojo"])
-      GameTooltip:AddLine(L["Aproximado: unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."], 1, 1, 1, true)
+      GameTooltip:AddLine(L["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."], 1, 1, 1, true)
       GameTooltip:AddLine(" ")
     end
     GameTooltip:AddLine(L["Raros: objetos que salieron menos de 5 veces en todo el farmeo. Cuentan en el oro por hora, pero se marcan porque pueden haber caído por suerte."] .. " " .. L["Sus cifras pueden cambiar mucho."], 0.8, 0.8, 0.8, true)
@@ -2488,7 +2504,7 @@ local function PaintLoot(d, model, top)
     if missing then pending[#pending + 1] = it.itemID end
     -- Los raros: con pocas sesiones son casi suerte (farm-loot-table-honest), con la etiqueta «raro»
     -- (farm-confidence-levels). «~» y no «≈»: la fuente del juego quizá no lo tenga
-    local approx = it.rare and "~" or ""
+    local approx = "" -- (farm-qa-fixes 8: sin «~»; los raros ya van marcados)
     row.cols[1]:SetText(FarmUI.ItemTags(name, it.itemID, it.rare))
     row.cols[2]:SetText(approx .. FarmUI.RateNum(it.perHour))
     row.cols[3]:SetText(it.dropPct and string.format("%.0f %%", it.dropPct) or (GREY .. "—|r"))
@@ -2534,7 +2550,7 @@ local function PaintLoot(d, model, top)
         local it = model.items[i]
         local name = ES.UI.ItemLabel(it.itemID, "#" .. it.itemID)
         GameTooltip:AddDoubleLine(FarmUI.ItemTags(name, it.itemID, it.rare),
-          (it.rare and "~" or "") .. PerHourText(it.value), 1, 1, 1, 1, 1, 1)
+          PerHourText(it.value), 1, 1, 1, 1, 1, 1)
       end
       GameTooltip:Show()
     end
@@ -2542,6 +2558,30 @@ local function PaintLoot(d, model, top)
     y = y + PANEL_ROW
   else
     more:Hide()
+  end
+  -- (farm-qa-fixes 5) La tabla suma el titular: «Resto» es lo que cae y no sale en la lista (el
+  -- servidor la recorta a 15 objetos de 0,5/h o más) y la diferencia hasta la mediana de los
+  -- farmeos. Solo en los de la comunidad, con precios
+  local restRow = PanelRow(p, d.lootRest, 1, y, PANEL_ROW)
+  -- (one-session-one-farm, QA 12-19) fuera la fila: era el redondeo del «por hora» y no se entendía
+  local restValue = nil
+  if restValue and #model.items > 0 then
+    PlaceCols(restRow, { [1] = rowCols[1], [4] = rowCols[4] })
+    restRow.icon:Hide()
+    restRow.edge:Hide()
+    restRow.bar:Hide()
+    restRow.cols[1]:SetText(GREY .. L["Resto"] .. "|r")
+    restRow.cols[4]:SetText((restValue < 0 and "-" or "") .. MoneyNum(math.abs(restValue)))
+    restRow.tooltip = function(frame)
+      GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(L["Resto"])
+      GameTooltip:AddLine(L["Lo que cae y no sale en la lista y la diferencia hasta el oro por hora, que es la mediana de los farmeos."], 1, 1, 1, true)
+      GameTooltip:Show()
+    end
+    restRow:Show()
+    y = y + PANEL_ROW
+  else
+    restRow:Hide()
   end
   if #model.items == 0 then
     head:Hide()
@@ -2785,7 +2825,7 @@ local function PaintRunBar(d, model, y)
   if many then d.runTitle:SetPoint("LEFT", d.runPrev, "RIGHT", 8, 0) else d.runTitle:SetPoint("LEFT", bar, "LEFT", 2, 0) end
   d.runBest:ClearAllPoints()
   d.runBest:SetPoint("LEFT", many and d.runNext or d.runTitle, "RIGHT", 10, 0)
-  d.runBest:SetShown(s.run.best and true or false)
+  d.runBest:SetShown((s.run.best and many) and true or false)
   d.sortGold:SetShown(many)
   d.sortDate:SetShown(many)
   d.sortGold:SetEnabled(s.order ~= "gold")
@@ -2845,7 +2885,7 @@ local function PaintRuns(d, model, y, pending)
       row.tooltip = ItemTip
     end
     -- Lo que vale la cantidad de toda la sesión (farm-run-totals); sin precio, «—»
-    row.cols[4]:SetText((it.worth or 0) > 0 and ((it.rare and "~" or "") .. ES.Money(math.floor(it.worth + 0.5)))
+    row.cols[4]:SetText((it.worth or 0) > 0 and (ES.Money(math.floor(it.worth + 0.5)))
       or (GREY .. "—|r"))
     row.icon:Show()
     row:Show()

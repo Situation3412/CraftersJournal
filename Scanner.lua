@@ -348,7 +348,7 @@ function Scanner.AuctionatorAutoscan()
   return math.floor(minutes)
 end
 
--- El escaneo automático de Auctionator al abrir la AH, con precios de menos de 2 h: se
+-- El escaneo automático de Auctionator al abrir la AH, con precios de menos de 6 h: se
 -- dice una vez por sesión, con cómo quitarlo (voluntary-ah-scan). Se mira al oír la
 -- petición, con los precios de antes de leerla. No cuenta el que lanza nuestro botón
 -- (launchingAuctionator) ni su botón pulsado más tarde (solo en los primeros segundos

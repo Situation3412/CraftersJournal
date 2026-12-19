@@ -361,12 +361,13 @@ ES.Locales.de = {
   -- HeaderUI
   ["Sin resultados"] = "Keine Ergebnisse",
   ["Idioma del addon"] = "Sprache des Addons",
-  ["Precios: de la app"] = "Preise: aus der App",
-  ["Precios: tu escaneo"] = "Preise: dein Scan",
-  ["Precios de la app de Crafter's Journal"] = "Preise aus der Crafter's-Journal-App",
+  -- fresh-community-scan: quién escaneó
+  ["Precios de %s"] = "Preise von %s",
+  ["escaneo de otro jugador"] = "Scan eines anderen Spielers",
+  ["tu escaneo"] = "dein Scan",
+  ["Lo subió otro jugador de tu Casa de Subastas: no hace falta que escanees."] = "Ein anderer Spieler deines Auktionshauses hat ihn hochgeladen: du musst nicht scannen.",
+  ["Lo subió otro jugador de tu Casa de Subastas."] = "Ein anderer Spieler deines Auktionshauses hat ihn hochgeladen.",
   ["Precios de tu escaneo"] = "Preise aus deinem Scan",
-  ["La app de Windows te trae el último escaneo completo de esta Casa de Subastas que compartió otro jugador. %d objetos."] = "Die Windows-App bringt dir den letzten vollständigen Scan dieses Auktionshauses, den ein anderer Spieler geteilt hat. %d Gegenstände.",
-  ["Escanea tú para tener también vendedores y escalera de precios."] = "Scanne selbst, um auch Verkäufer und die Preisstaffel zu haben.",
   ["Tu último escaneo completo de la Casa de Subastas. %d objetos."] = "Dein letzter vollständiger Scan des Auktionshauses. %d Gegenstände.",
   -- voluntary-ah-scan: cuánto tienen los precios al abrir la AH
   ["Sin precios de esta Casa de Subastas"] = "Keine Preise für dieses Auktionshaus",
@@ -1734,7 +1735,7 @@ ES.Locales.de = {
   ["Este farmeo aún no dice qué bichos se matan aquí."] = "Diese Farm sagt noch nicht, welche Gegner hier getötet werden.",
   ["Graba una sesión nueva para ver aquí los bichos que matas."] = "Zeichne eine neue Sitzung auf, um hier die Gegner zu sehen, die du tötest.",
   ["Sin datos de dónde salen los bichos que matas aquí."] = "Keine Daten, wo die Gegner erscheinen, die du hier tötest.",
-  ["Este farmeo es de antes de guardar dónde matas: el mapa enseña dónde aparecen sus bichos."] = "Dieser Farmlauf ist älter als das Speichern der Kill-Orte: Die Karte zeigt, wo seine Gegner erscheinen.",
+  ["El mapa enseña dónde aparecen los bichos de este farmeo."] = "Die Karte zeigt, wo die Gegner dieses Farmlaufs erscheinen.",
   ["No lo mataste en este farmeo."] = "In diesem Farmlauf nicht getötet.",
   ["Puntos de aparición de los bichos de este farmeo."] = "Spawnpunkte der Gegner dieses Farmlaufs.",
   ["Fuera de la zona de este farmeo."] = "Außerhalb des Gebiets dieses Farmlaufs.",
@@ -1767,7 +1768,9 @@ ES.Locales.de = {
   ["/h"] = "/h",
   ["Valor/h"] = "Wert/h",
   ["+%d más"] = "+%d weitere",
-  ["Aproximado: unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Ungefähr: Einheiten pro Plünderung, aus den veröffentlichten Farmen oder deinen Sitzungen. Ein Stapel zählt mehrfach, bis 100 %.",
+  ["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."] = "Einheiten pro Plünderung, aus den veröffentlichten Farmen oder deinen Sitzungen. Ein Stapel zählt mehrfach, bis 100 %.",
+  ["Resto"] = "Rest",
+  ["Lo que cae y no sale en la lista y la diferencia hasta el oro por hora, que es la mediana de los farmeos."] = "Was droppt, aber nicht in der Liste steht, und der Unterschied zum Gold pro Stunde, dem Median der Farmläufe.",
   ["Vetas y hierbas (%d)"] = "Adern und Kräuter (%d)",
   ["Dónde salen (%d)"] = "Wo sie erscheinen (%d)",
   -- Exportar la ruta a la web (Export.lua)
@@ -1856,6 +1859,8 @@ ES.Locales.de = {
   -- Farmeo: media, mejor farmeo y visor de farmeos del detalle (farm-detail-runs)
   ["Media de 1 farmeo"] = "Schnitt aus 1 Lauf",
   ["Media de %d farmeos"] = "Schnitt aus %d Läufen",
+  ["Mediana de 1 farmeo"] = "Median aus 1 Lauf",
+  ["Mediana de %d farmeos"] = "Median aus %d Läufen",
   ["Mejor farmeo"] = "Bester Lauf",
   ["Lo normal"] = "Üblich",
   ["Farmeo %d de %d"] = "Lauf %d von %d",
