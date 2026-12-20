@@ -132,8 +132,21 @@ Sell.AUTO_GAP = 2 -- s como mínimo entre dos búsquedas nuestras (que la AH que
 -- Bruno 18-12 (más clics y «ocupada» todavía): también en las vistas de vender de la AH, que
 -- es donde se está al vender (antes solo en comprar, y las filas caducaban). No en el
 -- detalle de un objeto ni en tus subastas: enseñan resultados de búsqueda
+-- Otro escaneando la AH (CurseForge 19-12: «broke the scan with Auctionator, it takes a very
+-- long time»): su escaneo completo («en curso» en su marco) o uno por páginas (su modo
+-- resumen, o el de otro addon), que pide una página tras otra esperando a que la AH quede
+-- libre: cada búsqueda nuestra lo retrasaba. Mientras lleguen páginas (y OTHERS_QUIET s
+-- después), nada de búsquedas por nuestra cuenta
+Sell.OTHERS_QUIET = 5
+local othersAt -- GetTime() de la última página de la AH que pidió otro
+function Sell.MarkOthersScanning() othersAt = GetTime and GetTime() or 0 end
+function Sell.OthersScanning()
+  if ES.Scanner and ES.Scanner.AuctionatorScanning and ES.Scanner.AuctionatorScanning() then return true end
+  return othersAt ~= nil and (GetTime and GetTime() or 0) - othersAt < Sell.OTHERS_QUIET
+end
+
 function Sell.AHQuiet()
-  if not Sell.AHReady() then return false end
+  if not Sell.AHReady() or Sell.OthersScanning() then return false end
   local f, modes = AuctionHouseFrame, AuctionHouseFrameDisplayMode
   if f and f.GetDisplayMode and modes and modes.Buy then
     local ok, m = pcall(f.GetDisplayMode, f)
@@ -235,7 +248,9 @@ function Sell:AutoCheck(list, refresh)
   -- Todas comprobadas: no se programa nada más (ni repaso ni repintado). Antes, otro repaso
   -- cada RECHECK s que repintaba la ventana y volvía a buscar las que caducaban
 end
-function Sell.ResetAutoCheck() autoBusy, autoTried, failed, pauseUntil, priority, lastAuto, hover = false, {}, {}, 0, nil, 0, nil end
+function Sell.ResetAutoCheck()
+  autoBusy, autoTried, failed, pauseUntil, priority, lastAuto, hover, othersAt = false, {}, {}, 0, nil, 0, nil, nil
+end
 
 -- Al pasar el ratón por una fila: el ratón queda «encima» (Sell.HoverStart: sin búsquedas
 -- de fondo) y, solo si su precio ya no vale (más de LIVE_FRESH s), se mira la más barata
@@ -748,7 +763,9 @@ do
   local f = CreateFrame("Frame")
   -- (la AH ocupada o libre otra vez: la fila dice si el clic anuncia ya, Sell.RowState)
   for _, e in ipairs({ "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BAG_UPDATE_DELAYED", "GET_ITEM_INFO_RECEIVED",
-    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT" }) do
+    "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "AUCTION_HOUSE_THROTTLED_MESSAGE_SENT",
+    -- (páginas de la AH: alguien escanea o mira la lista, Sell.OthersScanning)
+    "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED", "REPLICATE_ITEM_LIST_UPDATE" }) do
     ES.SafeRegister(f, e)
   end
   -- Agrupado: se repinta una vez cuando dejan de llegar eventos (cada uno aplaza el
@@ -771,6 +788,11 @@ do
   end
   f:SetScript("OnEvent", function(_, event)
     if not ES.db then return end
+    if event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED"
+      or event == "REPLICATE_ITEM_LIST_UPDATE" then
+      Sell.MarkOthersScanning() -- (sin repintar: llegan muchas)
+      return
+    end
     if event == "AUCTION_HOUSE_CLOSED" then
       Sell.closed = nil
       Sell.ResetAutoCheck()

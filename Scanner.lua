@@ -407,6 +407,8 @@ end
 -- Se dice en el chat una vez por sesión, con cómo tener uno completo
 function Scanner:OnAuctionatorSummaryScan()
   ES:ScanLog("Auctionator empezó un escaneo en modo resumen (no se usa)")
+  -- (la ventana de vender no busca mientras: su escaneo espera a que la AH quede libre)
+  if ES.AuctionSell and ES.AuctionSell.MarkOthersScanning then ES.AuctionSell.MarkOthersScanning() end
   -- (en modo Crafter's Journal, el addon escanea solo: nada que avisar)
   if self.summaryWarned or not Scanner.UsesAuctionator() then return end
   self.summaryWarned = true

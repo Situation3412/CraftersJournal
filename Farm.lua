@@ -1323,7 +1323,9 @@ function Farm.SpotRuns(mapID, activity)
       end)
       out.samples[#out.samples + 1] = { day = tonumber(s.started) or 0, level = tonumber(s.level) or 0,
         seconds = time, moneyPerHour = money * 3600 / time, money = money, items = list, sessionID = s.id,
-        kills = kills, killed = activity == "mobs" and killed or nil }
+        kills = kills, killed = activity == "mobs" and killed or nil,
+        class = ES.FarmData and ES.FarmData.IsClass(s.class) and s.class or nil, -- (farm-filters)
+        name = ES.FarmData and ES.FarmData.CharName(s.char) or nil }
     end
   end
   return out

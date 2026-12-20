@@ -63,7 +63,70 @@ function FarmData.Sample(raw)
   s.kills = FarmData.Kills(raw.kills, FarmData.MAX_SAMPLE_KILLS)
   -- `killed` (opcional, farm-kill-counts): bichos matados en la sesión; roto, se salta
   s.killed = Int(raw.killed) and raw.killed or nil
+  -- `class` (opcional, farm-filters): la clase de quien lo farmeó ("PRIEST"…); otra cosa, nil
+  s.class = FarmData.IsClass(raw.class) and raw.class or nil
+  -- `name` (opcional, farm-filters): el personaje que lo firma; otra cosa, nil
+  s.name = FarmData.CharName(raw.name)
   return s
+end
+
+-- (farm-filters, Bruno 12-19: «el nombre que firma el farmeo») El nombre de un personaje: lo de
+-- antes del primer guion (la clave del personaje es «Nombre-GUID»), solo letras, de 2 a 12. Si no, nil
+function FarmData.CharName(v)
+  if type(v) ~= "string" then return nil end
+  local name = v:match("^[^%-]+")
+  if not name or name:find("[^A-Za-z\128-\255]") then return nil end
+  local n = 0
+  for _ in name:gmatch("[^\128-\191]") do n = n + 1 end -- (letras, no bytes: «Ñandú»)
+  if n < 2 or n > 12 then return nil end
+  return name
+end
+
+-- Las 9 clases de Classic, en el orden del desplegable (farm-filters), con su icono de clase
+FarmData.CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
+local IS_CLASS = {}
+for _, c in ipairs(FarmData.CLASSES) do IS_CLASS[c] = true end
+function FarmData.IsClass(c) return type(c) == "string" and IS_CLASS[c] == true end
+
+-- Las clases de un farmeo: { { clase, farmeos } } de la que más a la que menos (a igualdad, en el
+-- orden de CLASSES). De A3 `classes` o, sin él, contadas de sus muestras. Sin ninguna, {}
+local CLASS_ORDER = {}
+for i, c in ipairs(FarmData.CLASSES) do CLASS_ORDER[c] = i end
+function FarmData.ClassList(raw, samples)
+  local count = {}
+  if type(raw) == "table" then
+    for _, e in ipairs(raw) do
+      if type(e) == "table" and FarmData.IsClass(e[1]) and Int(e[2]) and e[2] > 0 then count[e[1]] = (count[e[1]] or 0) + e[2] end
+    end
+  end
+  if not next(count) then
+    for _, s in ipairs(samples or {}) do
+      if s.class then count[s.class] = (count[s.class] or 0) + 1 end
+    end
+  end
+  local out = {}
+  for c, n in pairs(count) do out[#out + 1] = { c, n } end
+  table.sort(out, function(a, b)
+    if a[2] ~= b[2] then return a[2] > b[2] end
+    return CLASS_ORDER[a[1]] < CLASS_ORDER[b[1]]
+  end)
+  return out
+end
+
+-- Cuántos farmeos de una clase tiene un farmeo de la comunidad (0 si ninguno)
+function FarmData.ClassCount(farm, class)
+  for _, e in ipairs(farm and farm.classes or {}) do
+    if e[1] == class then return e[2] end
+  end
+  return 0
+end
+
+-- Si algún farmeo del archivo trae clase (con una app de antes, ninguno: el filtro empieza en todas)
+function FarmData.HasClasses()
+  for _, f in ipairs(FarmData.Read().farms) do
+    if #f.classes > 0 then return true end
+  end
+  return false
 end
 
 -- Muertes de cada muestra, como mucho (farm-run-kill-map; el servidor ya manda 60)
@@ -88,7 +151,10 @@ end
 -- Un farmeo del archivo, comprobado, o nil si no tiene la forma esperada
 local function Farm(raw)
   if type(raw) ~= "table" then return nil end
-  if not (Num(raw.mapID) and raw.mapID ~= 0 and ACTIVITY[raw.activity]) then return nil end -- (negativo: mazmorra, farm-dungeons)
+  -- (negativo: mazmorra, farm-dungeons. farm-filters: Num no deja negativos y los farmeos de mazmorra
+  -- de la comunidad se tiraban; ahora un entero distinto de 0)
+  local m = raw.mapID
+  if not (type(m) == "number" and m == math.floor(m) and m ~= 0 and math.abs(m) < 1e9 and ACTIVITY[raw.activity]) then return nil end
   local f = {
     mapID = raw.mapID, activity = raw.activity, weekly = raw.weekly == true,
     players = Num(raw.players) and raw.players or 0,
@@ -142,6 +208,8 @@ local function Farm(raw)
       if #f.samples >= FarmData.MAX_SAMPLES then break end
     end
   end
+  -- `classes` (opcional, farm-filters): { { clase, farmeos } }; sin él, de las muestras
+  f.classes = FarmData.ClassList(raw.classes, f.samples)
   -- `note` (opcional, farm-spot-note): la nota del admin del spot, un texto corto que sale
   -- como cita en el detalle. Sin espacios de más; vacía o que no es texto, nada
   if type(raw.note) == "string" then
@@ -205,12 +273,31 @@ end
 -- (rare-once, Bruno 12-19) Solo lo que salió una vez: con 5, un farmeo de 1 hora marcaba casi todo
 FarmData.RARE_UNITS = 2
 
+-- (rare-jackpot, Bruno 2026-12-20: «solo es el staff») Además de salir una sola vez, un raro tiene
+-- que valer al menos esta parte del farmeo (la quinta): en un desuello de ~215 g/h, un bastón de
+-- 186 g es raro; una capa de 20 platas que cayó una vez, no. Sin precio (valor 0) o con el farmeo a
+-- 0, no es raro. Igual que RARE_SHARE de la web (Services spots.ts)
+FarmData.RARE_SHARE = 0.2
+
+-- ¿Vale lo bastante para ser raro? value y total en la misma unidad (por hora en un spot, total en
+-- un farmeo). Igual que isJackpot de la web
+function FarmData.IsJackpot(value, total)
+  value, total = tonumber(value) or 0, tonumber(total) or 0
+  return total > 0 and value > 0 and value >= FarmData.RARE_SHARE * total
+end
+
+-- Raro en un spot: salió una vez en todo el farmeo (perHour × horas) y su valor por hora
+-- (Farm.ItemValue × perHour) es al menos RARE_SHARE de su oro por hora (total; por defecto
+-- FarmData.PerHour(farm): en un bucle, pásalo calculado una vez).
 -- En una mazmorra (mapID negativo, farm-dungeons) no hay raros: lo bueno cae poco por run y
 -- es a lo que se va, así que cuenta todo, como en el widget (Bruno, 2026-12-19; igual en la web)
-function FarmData.IsRare(farm, perHour)
+function FarmData.IsRare(farm, perHour, itemID, total)
   if farm and (tonumber(farm.mapID) or 0) < 0 then return false end
   local hours = farm and farm.hours or 0
-  return hours > 0 and math.floor((perHour or 0) * hours + 0.5) < FarmData.RARE_UNITS
+  if not (hours > 0 and math.floor((perHour or 0) * hours + 0.5) < FarmData.RARE_UNITS) then return false end
+  if not itemID then return false end
+  total = total or FarmData.PerHour(farm)
+  return FarmData.IsJackpot(ES.Farm.ItemValue(itemID) * (perHour or 0), total)
 end
 
 -- Un farmeo de la comunidad es «popular» con al menos POPULAR_SESSIONS sesiones y
@@ -258,12 +345,15 @@ function FarmData.SampleRate(s, it)
 end
 
 -- (farm-qa-fixes 5) ¿Raro en un farmeo suelto? Lo que el spot da por raro; lo que el spot no lista
--- (lo recorta a 15 objetos de 0,5/h o más) solo si cayó menos de RARE_UNITS veces (una sola). En mazmorras, nada
-function FarmData.RunItemRare(farm, common, itemID, count)
+-- (lo recorta a 15 objetos de 0,5/h o más) solo si cayó menos de RARE_UNITS veces (una sola) y
+-- (rare-jackpot) su worth (precio × cantidad) es al menos RARE_SHARE de lo que dio ese farmeo
+-- (total: dinero suelto + el worth de todos sus objetos). En mazmorras, nada
+function FarmData.RunItemRare(farm, common, itemID, count, worth, total)
   if farm and (farm.mapID or 0) < 0 then return false end
   if common[itemID] then return false end
   if common[itemID] == false then return true end
   return math.floor((count or 0) + 0.5) < FarmData.RARE_UNITS -- (Math.round de la web)
+    and FarmData.IsJackpot(worth, total)
 end
 
 -- (farm-addon-data-as-is, Bruno 12-19: «lo que llega del addon es sagrado… lo único dinámico, el
@@ -277,10 +367,11 @@ function FarmData.SampleItemValue(s, itemID)
   return ah > own and ah or own
 end
 
-function FarmData.MedianPerHour(farm)
+-- class (farm-filters): solo los farmeos de esa clase
+function FarmData.MedianPerHour(farm, class)
   local vals = {}
   for _, s in ipairs(farm and farm.samples or {}) do
-    if (s.seconds or 0) > 0 then
+    if (s.seconds or 0) > 0 and (not class or s.class == class) then
       local v = FarmData.SampleRate(s)
       for _, it in ipairs(s.items or {}) do v = v + FarmData.SampleItemValue(s, it.itemID) * FarmData.SampleRate(s, it) end
       vals[#vals + 1] = v
@@ -303,10 +394,11 @@ function FarmData.PerHour(farm)
 end
 
 -- Cobre por hora de los raros de un farmeo de la comunidad (cuánto de PerHour viene de ellos)
-function FarmData.RarePerHour(farm)
+function FarmData.RarePerHour(farm, total)
   local v = 0
+  total = total or FarmData.PerHour(farm)
   for _, it in ipairs(farm.items) do
-    if FarmData.IsRare(farm, it.perHour) then v = v + ES.Farm.ItemValue(it.itemID) * it.perHour end
+    if FarmData.IsRare(farm, it.perHour, it.itemID, total) then v = v + ES.Farm.ItemValue(it.itemID) * it.perHour end
   end
   return v
 end
@@ -335,22 +427,29 @@ end
 function FarmData.ValueSamples(farm)
   local ah = ES.RealmKey and ES:RealmKey()
   local common = {}
+  local spotTotal = farm and farm.items and #farm.items > 0 and FarmData.PerHour(farm) or 0
   for _, it in ipairs(farm and farm.items or {}) do
-    common[it.itemID] = not FarmData.IsRare(farm, it.perHour) -- (false: el spot lo da por raro)
+    common[it.itemID] = not FarmData.IsRare(farm, it.perHour, it.itemID, spotTotal) -- (false: el spot lo da por raro)
   end
   local rows = {}
   for i, s in ipairs(farm and farm.samples or {}) do
     local items, loot = {}, 0
     local hours = s.seconds / 3600
+    local money = s.money or math.floor(s.moneyPerHour * hours + 0.5)
+    local total = money -- (rare-jackpot) lo que dio el farmeo: dinero suelto + el worth de todo
     for _, it in ipairs(s.items) do
       local price = FarmData.SampleItemValue(s, it.itemID)
       local rate = FarmData.SampleRate(s, it) -- (farm-qa-fixes 7) sin redondear
       local value = price * rate
       local count = it.count or math.floor(it.perHour * hours + 0.5)
-      local rare = FarmData.RunItemRare(farm, common, it.itemID, count)
       items[#items + 1] = { itemID = it.itemID, count = count, perHour = rate, value = value,
-        worth = price * count, rare = rare }
+        worth = price * count }
+      total = total + price * count
       loot = loot + value
+    end
+    -- Segunda pasada: con el total del farmeo, qué es raro
+    for _, it in ipairs(items) do
+      it.rare = FarmData.RunItemRare(farm, common, it.itemID, it.count, it.worth, total)
     end
     table.sort(items, function(a, b)
       if a.value ~= b.value then return a.value > b.value end
@@ -364,7 +463,8 @@ function FarmData.ValueSamples(farm)
       perHour = math.floor(FarmData.SampleRate(s) + loot + 0.5), items = items, outlier = false,
       sessionID = s.sessionID, -- (tus runs, Farm.SpotRuns: la sesión, para borrarla)
       kills = s.kills, -- (dónde mató, farm-run-kill-map; o nil)
-      killed = s.killed } -- (cuántos bichos, farm-kill-counts; o nil)
+      killed = s.killed, -- (cuántos bichos, farm-kill-counts; o nil)
+      class = s.class, name = s.name } -- (la clase y el nombre de quien lo farmeó, farm-filters; o nil)
   end
   if #rows >= FarmData.OUTLIER_MIN then
     local sorted = {}
@@ -492,6 +592,29 @@ function FarmData.InRange(f, lo, hi)
 end
 
 
+-- (farm-filters) Buscar un objeto: el texto en minúsculas y sin espacios de más, o nil con menos
+-- de SEARCH_MIN letras (con una sola salen casi todos)
+FarmData.SEARCH_MIN = 2
+function FarmData.SearchText(text)
+  if type(text) ~= "string" then return nil end
+  text = text:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " "):lower()
+  if #text < FarmData.SEARCH_MIN then return nil end
+  return text
+end
+
+-- Si el nombre de un objeto contiene el texto buscado (ya de SearchText): en el idioma del addon y
+-- en el del juego. Un objeto que el juego aún no tiene cargado no casa (se pide y vuelve a pintarse)
+function FarmData.ItemMatches(itemID, text)
+  if not text then return false end
+  local names = { (ES:GetItemData(itemID)) }
+  local raw = GetItemInfo and GetItemInfo(itemID)
+  if raw then names[#names + 1] = raw end
+  for _, name in ipairs(names) do
+    if type(name) == "string" and name:lower():find(text, 1, true) then return true end
+  end
+  return false
+end
+
 -- Los spots de farmeo para las tarjetas de la pestaña: uno por zona y actividad, con lo
 -- de la comunidad y lo tuyo juntos. Cada uno:
 --   { key, mapID, activity, perHour, ownPerHour, community (farmeo de Read), own (fila de
@@ -504,6 +627,9 @@ end
 -- (solo los tuyos: Mis farmeos) o nada (los dos juntos).
 -- opts.activity: solo esa actividad. Por oro por hora; la zona en la que estás, siempre
 -- la primera. opts.range: { lo, hi } de niveles (InRange; los tuyos solos no se filtran)
+-- (farm-filters) opts.class: solo los de la comunidad con farmeos de esa clase (classCount y oro por
+-- hora, de los de esa clase); opts.place: "open" | "dungeon"; opts.search: texto del objeto
+-- (match = { [itemID] = true }, esos objetos primero). Cada spot de la comunidad lleva `classes`
 function FarmData.Spots(opts)
   opts = opts or {}
   local community, own = opts.source ~= "own", opts.source ~= "community"
@@ -536,7 +662,9 @@ function FarmData.Spots(opts)
     s.items[#s.items + 1] = { itemID = itemID, perHour = perHour, value = ES.Farm.ItemValue(itemID) * perHour,
       rare = rare or nil }
   end
-  for i, f in ipairs(community and FarmData.Read().farms or {}) do
+  -- (farm-filters) opts.class: solo los farmeos con alguno de esa clase
+  local class = FarmData.IsClass(opts.class) and opts.class or nil
+  local function AddCommunity(i, f)
     local group = f.group
     -- Con una app de antes de los padres llegan varios de la misma zona y actividad sin `group`:
     -- cada uno en su tarjeta en vez de pisarse
@@ -545,14 +673,24 @@ function FarmData.Spots(opts)
     local s = Spot(f.mapID, f.activity, group)
     s.community, s.weekly, s.note, s.groupName = f, f.weekly, f.note, f.groupName
     s.perHour = FarmData.PerHour(f)
+    local total = s.perHour -- (rare-jackpot) el oro por hora del spot, para los raros (sin filtro de clase)
+    s.classes = f.classes
+    if class then
+      -- (farm-filters) un spot de varias clases cuenta solo los farmeos de esa, con su mediana
+      s.classCount = FarmData.ClassCount(f, class)
+      s.perHour = FarmData.MedianPerHour(f, class) or s.perHour
+    end
     AddAlso(s, f.also)
     -- (farm-sort-spots) el día de su farmeo más reciente, para ordenar por fecha
     for _, sample in ipairs(f.samples or {}) do
       if not s.recent or sample.day > s.recent then s.recent = sample.day end
     end
-    local rare = FarmData.RarePerHour(f)
+    local rare = FarmData.RarePerHour(f, total)
     s.rarePerHour = rare > 0 and rare or nil
-    for _, it in ipairs(f.items) do AddItem(s, it.itemID, it.perHour, FarmData.IsRare(f, it.perHour)) end
+    for _, it in ipairs(f.items) do AddItem(s, it.itemID, it.perHour, FarmData.IsRare(f, it.perHour, it.itemID, total)) end
+  end
+  for i, f in ipairs(community and FarmData.Read().farms or {}) do
+    if not class or FarmData.ClassCount(f, class) > 0 then AddCommunity(i, f) end
   end
   for _, row in ipairs(own and ES.Farm.Zones() or {}) do
     if row.perHour and row.mapID and row.mapID ~= 0 then
@@ -569,16 +707,34 @@ function FarmData.Spots(opts)
   end
   local here = ES.Farm.PlayerMap()
   local kept = {}
+  local search = FarmData.SearchText(opts.search)
   for _, s in ipairs(out) do
     s.here = here == s.mapID
+    -- (farm-filters) los objetos buscados: s.match = { [itemID] = true }, o nil
+    s.match = nil
+    if search then
+      for _, it in ipairs(s.items) do
+        if FarmData.ItemMatches(it.itemID, search) then
+          s.match = s.match or {}
+          s.match[it.itemID] = true
+        end
+      end
+    end
+    local match = s.match
     table.sort(s.items, function(a, b)
+      -- (farm-filters) el objeto buscado, primero
+      if match and (match[a.itemID] or false) ~= (match[b.itemID] or false) then return match[a.itemID] == true end
       if (a.rare or false) ~= (b.rare or false) then return not a.rare end
       if a.value ~= b.value then return a.value > b.value end
       return a.itemID < b.itemID
     end)
     -- (farm-dungeons) «dungeon» no es una actividad: deja los spots de mazmorra (mapID negativo)
-    local actOk = not opts.activity or opts.activity == s.activity or (opts.activity == "dungeon" and (tonumber(s.mapID) or 0) < 0)
-    if actOk and (not s.community or not opts.range or FarmData.InRange(s.community, opts.range[1], opts.range[2])) then
+    local dungeon = (tonumber(s.mapID) or 0) < 0
+    local actOk = not opts.activity or opts.activity == s.activity or (opts.activity == "dungeon" and dungeon)
+    -- (farm-filters) el sitio: "open" (mundo abierto) o "dungeon" (mazmorras)
+    local placeOk = (opts.place ~= "open" or not dungeon) and (opts.place ~= "dungeon" or dungeon)
+    if actOk and placeOk and (not search or match)
+      and (not s.community or not opts.range or FarmData.InRange(s.community, opts.range[1], opts.range[2])) then
       kept[#kept + 1] = s
     end
   end
@@ -646,6 +802,22 @@ local function Points(raw)
   return out
 end
 FarmData.Points = Points
+
+-- (dungeon-npc-names, Bruno 12-19: en Maraudon salía «#12201») El nombre de una criatura en el
+-- idioma del addon: el traducido (Data/NpcNames_<idioma>.lua) o el inglés de FarmSpawns; si
+-- FarmSpawns no la tiene (las de mazmorra), el inglés de QuestieDB (Data/NpcNames_enUS.lua,
+-- como npc-names-en.json de la web); si nada, «#id»
+local extraNpcs -- { [npcID] = nombre inglés }, convertido de la cadena la primera vez que hace falta
+function FarmData.NpcName(id, english)
+  local name = ES:NpcName(id, english)
+  if name then return name end
+  if not extraNpcs then
+    extraNpcs = {}
+    local raw = ES.Data and ES.Data.NpcNamesEn
+    for n, s in (type(raw) == "string" and raw or ""):gmatch("N(%d+)=([^\r\n]*)") do extraNpcs[tonumber(n)] = s end
+  end
+  return extraNpcs[id] or ("#" .. id)
+end
 
 -- Una criatura de FarmSpawns en cualquier zona (para el nombre y los niveles de un bicho
 -- que no tiene sitios en la del spot)
@@ -722,7 +894,8 @@ function FarmData.SpotMobs(mapID, activity, itemIDs, killed)
       local e = type(list) == "table" and list[id]
       local here = type(e) == "table"
       if not here then e = AnyNpc(spawns, id) end
-      local mob = { id = id, kind = kind, name = type(e) == "table" and ES:NpcName(id, e[1]) or ("#" .. id),
+      -- (dungeon-npc-names) sin FarmSpawns (las de mazmorra), el nombre de QuestieDB: Data/NpcNames_*.lua
+      local mob = { id = id, kind = kind, name = FarmData.NpcName(id, type(e) == "table" and e[1] or nil),
         minLevel = type(e) == "table" and e[2] or 0, maxLevel = type(e) == "table" and e[3] or 0,
         points = here and Points(e[4]) or {}, items = {}, kills = n }
       for _, itemID in ipairs(itemIDs or {}) do

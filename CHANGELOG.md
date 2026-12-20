@@ -1,5 +1,17 @@
 # Crafter's Journal
 
+## 0.80.4
+
+- **Farming: filter by class.** A new Class menu shows only the spots your class farms, with what that class makes per hour. It starts on your character's class; "All classes" shows every spot. Each card shows the icons of the classes that farm it (hover for the names and how many farms each). While the farms you have don't say their class yet, the menu stays off and hides nothing.
+- **Farming: open world or dungeon.** The Place menu shows open-world spots, dungeon spots or both. Dungeons left the activity icons.
+- **Farming: search an item.** Type part of an item's name to keep only the spots where it drops; the item is highlighted on each card.
+- **Farming: signed runs.** Each run in a spot shows who farmed it: the character's name in its class colour, with its class icon and name (older runs show the class only).
+- **Farming: other players' dungeon farms.** Dungeon farms from other players were being dropped by the addon; they now show up.
+- **Farming: rare means the big drop.** An item is marked as rare only if it dropped a single time in the whole farm and it's worth at least a fifth of what the farm makes. Cheap one-off drops (a cloak, a potion, some rock salt) are no longer marked; a 186 g staff in a 215 g/h farm still is. Rare drops still count in gold per hour.
+- **Farming: a total under each run.** The table of each run now ends with a Total row: the run's gold per hour and everything it made. "Looted money" is now called "Coins looted" (hover it: the coins dropped by mobs and chests).
+- **Farming: dungeon creature names.** Creatures in dungeons (Maraudon, Scholomance, Blackrock Depths…) showed as a number such as "#12201"; they now show their name, in English or Spanish.
+- **Auction House: Auctionator scans at full speed again.** While Auctionator (or another addon) is scanning the Auction House, the "Sell on the AH" window no longer checks prices on its own or when you hover a row, so it doesn't keep the Auction House busy and slow the scan down. Clicking a row still checks the price.
+
 ## 0.80.3
 
 - **Route: getting back removed recipes.** If you removed recipes with the ✕ until none were left for your level, the route went empty and the "Recipes removed from the route" row (the one that brings them all back, and with them your original, cheapest route) disappeared, leaving no way back. That row now shows on an empty route too, and the message says the route is empty because of the recipes you removed, instead of blaming a specialization you don't have.

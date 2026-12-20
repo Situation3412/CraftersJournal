@@ -601,6 +601,53 @@ test("ventana de vender: con la AH abierta no busca sin parar", function()
   if not ok then error(err, 0) end
 end, { state = "scan" })
 
+-- CurseForge (19-12): «the new update broke the scan with Auctionator, it takes a very long
+-- time». Las comprobaciones de la ventana de vender ocupaban la AH mientras Auctionator
+-- escaneaba (su escaneo completo o el resumen, que pide páginas de la AH una tras otra y
+-- espera a que quede libre). Mientras Auctionator (u otro) escanea, nada de búsquedas solas
+-- ni al pasar el ratón; el clic sí busca (lo pides tú)
+test("ventana de vender: no busca mientras Auctionator escanea", function()
+  BAGS[2589] = 40
+  local Sell = ES.AuctionSell
+  local saved = { ES.CanLiveSearch, ES.LiveMinPrice, NOW, Auctionator }
+  local searches = 0
+  ES.CanLiveSearch = function() return true end
+  ES.LiveMinPrice = function(_, _, cb) searches = searches + 1 cb(900) end
+  InstallAuctionator()
+  local ok, err = pcall(function()
+    ES.Earn.ClearLive()
+    Sell.ResetAutoCheck()
+    local list = { { itemID = 2589, ahN = 5 } }
+    local noop = function() end
+    -- Su escaneo completo, en marcha (su marco, «en curso»)
+    local fr = Auctionator.State.FullScanFrameRef
+    fr.inProgress = true
+    NOW = NOW + Sell.AUTO_GAP
+    Sell:AutoCheck(list, noop)
+    Sell.CheckNow(2589, noop)
+    Sell.HoverEnd()
+    expect_eq(searches, 0, "busca con el escaneo completo de Auctionator en marcha")
+    fr.inProgress = nil
+    -- Su escaneo en modo resumen: van llegando páginas de la AH
+    FireEvent("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+    NOW = NOW + 1
+    Sell:AutoCheck(list, noop)
+    Sell.CheckNow(2589, noop)
+    Sell.HoverEnd()
+    expect_eq(searches, 0, "busca mientras llegan páginas del escaneo resumido de Auctionator")
+    -- Acabado (sin páginas un rato), la fila se comprueba
+    NOW = NOW + Sell.OTHERS_QUIET + 1
+    Sell:AutoCheck(list, noop)
+    expect_eq(searches, 1, "acabado el escaneo de Auctionator, no se comprueba la fila")
+  end)
+  Sell.HoverEnd()
+  ES.CanLiveSearch, ES.LiveMinPrice, NOW, Auctionator = saved[1], saved[2], saved[3], saved[4]
+  RunTimers(0)
+  ES.Earn.ClearLive()
+  Sell.ResetAutoCheck()
+  if not ok then error(err, 0) end
+end, { state = "scan" })
+
 -- Bruno 18-12 (captura de la ventana de vender): aún hacían falta varios clics y salía
 -- «The Auction House is busy». Pasar el ratón buscaba aunque el precio aún valía (la
 -- búsqueda ocupaba la AH justo en el clic), en la pestaña de vender no se comprobaba nada

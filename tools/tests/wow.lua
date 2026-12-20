@@ -351,10 +351,17 @@ for q = -1, 7 do ITEM_QUALITY_COLORS[q] = { r = 1, g = 1, b = 1, hex = "|cffffff
 -- REAGENT_BAG igual en la bolsa de componentes (la 5, 16 casillas).
 -- BAG_FLAGS[id] = { bound = true, quality = 0 } para ligados o grises
 BAG_FLAGS = {}
+-- El banco (BANK_CONTAINER, -1): BANK_ITEMS[itemID] = cantidad, una pila por objeto como en
+-- la bolsa 0; BANK_ITEMS_6[itemID] en la 1.ª bolsa del banco (la 6, tras la de componentes).
+-- BANK_GONE = true: el juego ya no da sus huecos (banco cerrado)
+BANK_CONTAINER = -1
+BANK_ITEMS, BANK_ITEMS_6 = {}, {}
 local REAGENT_SLOTS = 16
 local function BagTable(bag)
   if bag == 0 then return BAGS end
   if bag == Enum.BagIndex.ReagentBag then return REAGENT_BAG end
+  if bag == -1 and not BANK_GONE then return BANK_ITEMS end
+  if bag == 6 and not BANK_GONE then return BANK_ITEMS_6 end
 end
 local function BagIDs(bag)
   local ids, t = {}, BagTable(bag or 0)
@@ -367,6 +374,8 @@ C_Container = {
   GetContainerNumSlots = function(bag)
     if bag == 0 then return math.max(16, #BagIDs(0) + 4) end
     if bag == Enum.BagIndex.ReagentBag then return REAGENT_SLOTS end
+    if bag == -1 and not BANK_GONE then return 24 end
+    if bag == 6 and not BANK_GONE then return 16 end
     return 0
   end,
   GetContainerItemID = function(bag, slot) return BagTable(bag) and BagIDs(bag)[slot] or nil end,

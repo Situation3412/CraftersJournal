@@ -38,6 +38,66 @@ function FarmUI.ActivityName(act)
   return ACTIVITY[act] or act
 end
 
+---------------------------------------------------------------------------
+-- Clases (farm-filters): icono, nombre en el idioma del juego y color de cada una
+---------------------------------------------------------------------------
+-- La hoja de iconos de clase del juego y el trozo de cada una (los de CLASS_ICON_TCOORDS de Blizzard,
+-- aquí por si el cliente no trae la tabla)
+FarmUI.CLASS_SHEET = "Interface\\GLUES\\CHARACTERCREATE\\UI-CHARACTERCREATE-CLASSES"
+FarmUI.CLASS_COORDS = {
+  WARRIOR = { 0, 0.25, 0, 0.25 }, MAGE = { 0.25, 0.49609375, 0, 0.25 }, ROGUE = { 0.49609375, 0.7421875, 0, 0.25 },
+  DRUID = { 0.7421875, 0.98828125, 0, 0.25 }, HUNTER = { 0, 0.25, 0.25, 0.5 }, SHAMAN = { 0.25, 0.49609375, 0.25, 0.5 },
+  PRIEST = { 0.49609375, 0.7421875, 0.25, 0.5 }, WARLOCK = { 0.7421875, 0.98828125, 0.25, 0.5 }, PALADIN = { 0, 0.25, 0.5, 0.75 },
+}
+-- El color de cada clase (RAID_CLASS_COLORS), en hex
+FarmUI.CLASS_COLORS = {
+  WARRIOR = "c79c6e", PALADIN = "f58cba", HUNTER = "abd473", ROGUE = "fff569", PRIEST = "ffffff",
+  SHAMAN = "0070de", MAGE = "69ccf0", WARLOCK = "9482c9", DRUID = "ff7d0a",
+}
+-- Los nombres por si el cliente no trae LOCALIZED_CLASS_NAMES_MALE (claves de L, en español)
+local CLASS_NAMES = ES.Localize({ WARRIOR = "Guerrero", PALADIN = "Paladín", HUNTER = "Cazador", ROGUE = "Pícaro",
+  PRIEST = "Sacerdote", SHAMAN = "Chamán", MAGE = "Mago", WARLOCK = "Brujo", DRUID = "Druida" })
+
+-- El nombre de una clase en el idioma del juego (el del addon si el juego no lo da)
+function FarmUI.ClassName(class)
+  local names = _G.LOCALIZED_CLASS_NAMES_MALE
+  return (type(names) == "table" and names[class]) or CLASS_NAMES[class] or tostring(class)
+end
+
+-- Su color («|cffxxxxxx»)
+function FarmUI.ClassColor(class) return "|cff" .. (FarmUI.CLASS_COLORS[class] or "ffffff") end
+
+-- Pone el icono de una clase en una textura
+function FarmUI.SetClassIcon(tex, class)
+  local c = FarmUI.CLASS_COORDS[class]
+  if not c then return false end
+  tex:SetTexture(FarmUI.CLASS_SHEET)
+  tex:SetTexCoord(c[1], c[2], c[3], c[4])
+  return true
+end
+
+-- El icono de una clase dentro de un texto, de `size` px, o "" si no es una clase
+function FarmUI.ClassIconText(class, size)
+  local c = FarmUI.CLASS_COORDS[class]
+  if not c then return "" end
+  size = size or 14
+  return string.format("|T%s:%d:%d:0:0:256:256:%d:%d:%d:%d|t", FarmUI.CLASS_SHEET, size, size,
+    math.floor(c[1] * 256 + 0.5), math.floor(c[2] * 256 + 0.5), math.floor(c[3] * 256 + 0.5), math.floor(c[4] * 256 + 0.5))
+end
+
+-- La firma de un farmeo (farm-filters, Bruno 12-19: «el nombre que firma el farmeo»): el icono de
+-- su clase, el nombre del personaje en el color de su clase y el nombre de la clase. Sin nombre,
+-- el icono y la clase; sin clase, el nombre solo; sin nada, nil (no deja hueco)
+function FarmUI.RunSignature(r)
+  local class = r and FarmData.IsClass(r.class) and r.class or nil
+  local name = r and r.name
+  if not class and not name then return nil end
+  if not class then return GOLD .. name .. "|r" end
+  local color = FarmUI.ClassColor(class)
+  if name then return FarmUI.ClassIconText(class) .. " " .. color .. name .. "|r " .. GREY .. FarmUI.ClassName(class) .. "|r" end
+  return FarmUI.ClassIconText(class) .. " " .. color .. FarmUI.ClassName(class) .. "|r"
+end
+
 local function ItemLabel(itemID) return ES.UI.ItemLabel(itemID, "#" .. itemID) end
 local function ItemIcon(itemID)
   local _, _, texture = ES:GetItemData(itemID)
@@ -138,7 +198,8 @@ FarmUI.COMMUNITY_TEXTS = {
   "contenido",
   "Valor de su contenido",
   "Suele traer:",
-  "Dinero suelto",
+  "Monedas recogidas",
+  "Las monedas que soltaron los bichos y los cofres",
   "Zona de farmeo: %s.",
   "Lo que cae aquí está en la pestaña Farmeo. /cj farm abre el panel para grabar tu sesión.",
   "Esta zona: %s",
@@ -203,11 +264,12 @@ local function CommunityTooltip(f)
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
     GameTooltip:AddLine(Farm.ZoneName(f.mapID) .. ES.SEP .. FarmUI.ActivityName(f.activity))
     GameTooltip:AddLine(L["Lo que cae por hora:"], 1, 0.82, 0)
+    local total = FarmData.PerHour(f) -- (rare-jackpot) una vez para todos
     for _, it in ipairs(f.items) do
-      GameTooltip:AddDoubleLine(FarmUI.ItemTags(ItemLabel(it.itemID), it.itemID, FarmData.IsRare(f, it.perHour)), string.format(L["%.1f/h"], it.perHour), 1, 1, 1, 1, 1, 1)
+      GameTooltip:AddDoubleLine(FarmUI.ItemTags(ItemLabel(it.itemID), it.itemID, FarmData.IsRare(f, it.perHour, it.itemID, total)), string.format(L["%.1f/h"], it.perHour), 1, 1, 1, 1, 1, 1)
     end
     if (f.moneyPerHour or 0) > 0 then
-      GameTooltip:AddDoubleLine(L["Dinero suelto"], PerHourText(f.moneyPerHour), 1, 1, 1, 1, 1, 1)
+      GameTooltip:AddDoubleLine(L["Monedas recogidas"], PerHourText(f.moneyPerHour), 1, 1, 1, 1, 1, 1)
     end
     GameTooltip:Show()
   end
@@ -303,12 +365,18 @@ end
 --   farm-card-badges)
 --   └────────────────┘
 local CARD_W, CARD_H, CARD_GAP, ART_H = 244, 236, 14, 108
-local BAR_H = 26        -- la barra de filtros
+-- La barra de filtros: dos filas (farm-filters), la de las vistas y actividades y la de buscar y los desplegables
+local ROW_H, ROW2_Y = 22, 28
+local BAR_H = ROW2_Y + ROW_H + 4
+FarmUI.BAR_H, FarmUI.ROW2_Y = BAR_H, ROW2_Y
+local HEAD_H = 26 -- la cabecera del detalle (Volver, iconos y zona): una fila
 local CARD_ITEMS = 6    -- objetos de la hilera de cada tarjeta (y luego «+N» si hay más)
 local ITEM_SIZE = 28    -- con su borde de calidad
 local CARD_PAD = 8      -- margen de la hilera de objetos a los bordes de la tarjeta
 local CARD_ACTS = 4     -- iconos de actividad como mucho, arriba a la izquierda del mapa
 local ACT_SIZE = 24
+local CLASS_SIZE = 18   -- (farm-filters) los iconos de clase de la tarjeta, a la derecha del oro
+FarmUI.CARD_CLASSES = 3 -- como mucho; luego «+N»
 -- La hilera de objetos (y el hueco del «+N») cabe entera dentro de la tarjeta, repartida a lo ancho
 -- Sin el medidor (farm-count-not-meter) la bandeja es toda de los objetos: «N farmeos» no cabía al
 -- lado y va en la línea de los raros, sin hueco vacío
@@ -357,7 +425,9 @@ local TOOLTIP_ITEMS = 8 -- objetos en el tooltip de la tarjeta
 -- farm-level-range) y el spot cuyo
 -- detalle se ve (su clave, o nil: las tarjetas)
 -- sort: nil = más oro por hora, "recent" = lo más reciente, farm-sort-spots)
-local view = { mode = "spots", activity = nil, bracket = nil, detail = nil, sort = nil }
+-- (farm-filters) class: nil = la tuya (si hay clases), "all" = todas, o una clase; place: nil |
+-- "open" | "dungeon"; search: el texto de buscar objeto, o nil
+local view = { mode = "spots", activity = nil, bracket = nil, detail = nil, sort = nil, class = nil, place = nil, search = nil }
 FarmUI.view = view
 
 -- Los trozos del mapa de una zona para pintarlo en w × h (a lo ancho, recortando
@@ -470,8 +540,11 @@ end
 
 function FarmUI.Spots(mode)
   mode = mode or view.mode
-  if mode == "mine" then return FarmData.Spots({ source = "own", activity = view.activity, sort = view.sort }) end
-  return FarmData.Spots({ source = "community", activity = view.activity, range = FarmUI.LevelRange(), sort = view.sort })
+  if mode == "mine" then
+    return FarmData.Spots({ source = "own", activity = view.activity, sort = view.sort, place = view.place, search = view.search })
+  end
+  return FarmData.Spots({ source = "community", activity = view.activity, range = FarmUI.LevelRange(), sort = view.sort,
+    class = FarmUI.Class(), place = view.place, search = view.search })
 end
 
 -- El orden de las tarjetas (farm-sort-spots): nil = más oro por hora, "recent" = lo más reciente
@@ -494,6 +567,9 @@ local function SpotTooltip(spot)
       GameTooltip:AddDoubleLine(L["Oro por hora"], PerHourText(spot.perHour), 1, 0.82, 0, 1, 1, 1)
       GameTooltip:AddLine(" ")
       GameTooltip:AddLine(FarmUI.FarmCount(f), 0.8, 0.8, 0.8)
+      -- (farm-filters) quién lo farmea: el icono y el nombre de cada clase, con sus farmeos
+      local classes = FarmUI.ClassesText(spot.classes)
+      if classes then GameTooltip:AddLine(classes, 1, 1, 1, true) end
     end
     if row then
       GameTooltip:AddDoubleLine(L["Tu oro por hora"], PerHourText(row.perHour), 1, 0.82, 0, 1, 1, 1)
@@ -509,7 +585,7 @@ local function SpotTooltip(spot)
       end
     end
     local money = (f and f.moneyPerHour) or (row and row.money * 3600 / math.max(row.time, 1)) or 0
-    if money > 0 then GameTooltip:AddDoubleLine(L["Dinero suelto"], PerHourText(money), 1, 1, 1, 1, 1, 1) end
+    if money > 0 then GameTooltip:AddDoubleLine(L["Monedas recogidas"], PerHourText(money), 1, 1, 1, 1, 1, 1) end
     GameTooltip:AddLine(L["Con los precios de tu último escaneo (lo que deja la AH o el vendedor, el mayor)."], 0.6, 0.6, 0.6, true)
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine(L["Clic: ver el detalle."], 0.5, 0.8, 1, true)
@@ -541,7 +617,7 @@ function FarmUI.ContentsTip(itemID)
       it.value > 0 and ES.Money(math.floor(it.value + 0.5)) or (GREY .. "—|r"), 1, 1, 1, 1, 1, 1)
   end
   if box.money > 0 then
-    GameTooltip:AddDoubleLine(L["Dinero suelto"], ES.Money(math.floor(box.money + 0.5)), 1, 1, 1, 1, 1, 1)
+    GameTooltip:AddDoubleLine(L["Monedas recogidas"], ES.Money(math.floor(box.money + 0.5)), 1, 1, 1, 1, 1, 1)
   end
   return true
 end
@@ -763,6 +839,22 @@ local function CreateCard(parent)
   card.gold:SetPoint("TOPLEFT", card.art, "BOTTOMLEFT", 4, -9)
   card.gold:SetPoint("RIGHT", -8, 0)
   card.gold:SetJustifyH("LEFT")
+  -- (farm-filters) Las clases que lo farmean, a la derecha del oro: la que más, la primera (de
+  -- derecha a izquierda, la primera la más pegada al borde); «+N» si hay más
+  card.classIcons = {}
+  for i = 1, FarmUI.CARD_CLASSES do
+    local slot = CreateFrame("Frame", nil, card)
+    slot:SetSize(CLASS_SIZE, CLASS_SIZE)
+    slot.edge = slot:CreateTexture(nil, "BACKGROUND")
+    slot.edge:SetAllPoints()
+    slot.edge:SetColorTexture(0, 0, 0, 0.9)
+    slot.icon = slot:CreateTexture(nil, "ARTWORK")
+    slot.icon:SetPoint("TOPLEFT", 1, -1)
+    slot.icon:SetPoint("BOTTOMRIGHT", -1, 1)
+    slot:Hide()
+    card.classIcons[i] = slot
+  end
+  card.classMore = Label(card, "", "GameFontDisableSmall")
   -- Cuántos farmeos hay detrás de la media (farm-count-not-meter), a la derecha de la línea de los
   -- raros: así esa línea no queda vacía cuando no hay raros
   card.farms = Label(card, "", "GameFontDisableSmall")
@@ -937,6 +1029,44 @@ function FarmUI.CardActs(spot)
   return acts
 end
 
+-- (farm-filters) Los iconos de clase de la tarjeta, a la derecha del oro: los CARD_CLASSES que más
+-- lo farmean, de izquierda a derecha, y «+N» con las demás. Sin clases, nada
+function FarmUI.PaintCardClasses(card, classes)
+  classes = classes or {}
+  local n = math.min(#classes, FarmUI.CARD_CLASSES)
+  local rest = #classes - n
+  card.classMore:ClearAllPoints()
+  card.classMore:SetPoint("TOPRIGHT", card.art, "BOTTOMRIGHT", -4, -12)
+  card.classMore:SetText(rest > 0 and ("+" .. rest) or "")
+  local right = rest > 0 and card.classMore or nil
+  for i = FarmUI.CARD_CLASSES, 1, -1 do
+    local slot = card.classIcons[i]
+    local c = i <= n and classes[i][1] or nil
+    slot.class = c
+    if c and FarmUI.SetClassIcon(slot.icon, c) then
+      slot:ClearAllPoints()
+      if right then slot:SetPoint("RIGHT", right, "LEFT", right == card.classMore and -3 or -2, 0)
+      else slot:SetPoint("TOPRIGHT", card.art, "BOTTOMRIGHT", -4, -8) end
+      right = slot
+      slot:Show()
+    else
+      slot:Hide()
+    end
+  end
+  card.classesShown = n
+end
+
+-- (farm-filters) Las clases de un spot en una línea, con su icono, su nombre y cuántos farmeos:
+-- «[i] Sacerdote 3  [i] Pícaro 2». nil sin clases
+function FarmUI.ClassesText(classes)
+  if not classes or #classes == 0 then return nil end
+  local parts = {}
+  for _, e in ipairs(classes) do
+    parts[#parts + 1] = FarmUI.ClassIconText(e[1]) .. " " .. FarmUI.ClassColor(e[1]) .. FarmUI.ClassName(e[1]) .. "|r " .. e[2]
+  end
+  return table.concat(parts, "   ")
+end
+
 local function StyleCard(card, spot)
   card.spot = spot
   card.tooltip = SpotTooltip(spot)
@@ -1005,7 +1135,8 @@ local function StyleCard(card, spot)
     -- Cada cosa en su sitio (farm-card-badges): el nivel, en la etiqueta del mapa (solo si no
     -- llega a 60); cuántos farmeos, en la línea de los raros; aquí nada
     card.source:SetText("")
-    card.farms:SetText(FarmUI.FarmCount(f))
+    -- (farm-filters) con una clase elegida, solo los farmeos de esa clase
+    card.farms:SetText(FarmUI.FarmCount(spot.classCount and { sessions = spot.classCount } or f))
     card.valueLabel:SetText("")
     card.valueText:SetText("")
   else
@@ -1015,24 +1146,42 @@ local function StyleCard(card, spot)
     card.valueLabel:SetText("")
     card.valueText:SetText("")
   end
+  FarmUI.PaintCardClasses(card, spot.classes)
   local pending = {}
   for i, b in ipairs(card.items) do
     local it = spot.items[i]
     if it then
       b.itemID, b.perHour, b.value = it.itemID, it.perHour, it.value
+      b.match = spot.match and spot.match[it.itemID] or nil -- (farm-filters) el objeto buscado
       b.icon:SetTexture(ItemIcon(it.itemID))
       b.count:SetText(FarmUI.CountText(it.perHour))
       local _, quality = ES:GetItemData(it.itemID)
       if quality == nil then pending[#pending + 1] = it.itemID end
       local qc = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
       if qc then b.border:SetColorTexture(qc.r, qc.g, qc.b, 0.9) else b.border:SetColorTexture(0.4, 0.4, 0.4, 0.9) end
+      -- (farm-filters) el objeto buscado, con un marco dorado y brillo alrededor
+      if b.match then
+        b.border:SetColorTexture(1, 0.82, 0.2, 1)
+        if not b.glow then
+          b.glow = b:CreateTexture(nil, "OVERLAY")
+          b.glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+          b.glow:SetBlendMode("ADD")
+          b.glow:SetPoint("CENTER", 0, 0)
+          b.glow:SetSize(ITEM_SIZE * 1.85, ITEM_SIZE * 1.85)
+          b.glow:SetVertexColor(1, 0.82, 0.2, 0.9)
+        end
+        b.glow:Show()
+      elseif b.glow then
+        b.glow:Hide()
+      end
       b:Show()
     else
-      b.itemID = nil
+      b.itemID, b.match = nil, nil
+      if b.glow then b.glow:Hide() end
       b:Hide()
     end
   end
-  card.noItems:SetText(#spot.items == 0 and L["Solo dinero suelto"] or "")
+  card.noItems:SetText(#spot.items == 0 and L["Solo monedas recogidas"] or "")
   local rest = #spot.items - CARD_ITEMS
   card.more:SetText(rest > 0 and ("+" .. rest) or "")
   card.moreBox:SetShown(rest > 0)
@@ -1085,6 +1234,158 @@ local function ModeButton(bar, mode)
   return b
 end
 
+-- (farm-filters) Los anchos de los desplegables de la segunda fila y lo que queda para buscar
+FarmUI.CLASS_W, FarmUI.PLACE_W, FarmUI.LEVEL_W, FarmUI.SORT_W = 142, 128, 122, 104
+FarmUI.DROP_GAP, FarmUI.SEARCH_MIN_W = 6, 180
+local DROP_H, OPTION_H = 22, 20
+
+-- Un desplegable de la barra, todos iguales (farm-filters): fondo oscuro, borde dorado, el texto
+-- de lo elegido y una flecha; clic, el menú debajo con cada opción (la elegida en dorado). Cada
+-- opción guarda su valor en `field` (b.bracket, b.sort…). onPick(valor). Devuelve botón y menú
+local function Dropdown(bar, w, entries, field, onPick, tipTitle, tipBody)
+  local Label = ES.UI.Label
+  local btn = CreateFrame("Button", nil, bar, "BackdropTemplate")
+  btn:SetSize(w, DROP_H)
+  Backdrop(btn, 0.10, 0.08, 0.05, 0.92)
+  btn:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+  btn.text = Label(btn, "", "GameFontHighlightSmall")
+  btn.text:SetPoint("LEFT", 8, 0)
+  btn.text:SetPoint("RIGHT", -18, 0)
+  btn.text:SetJustifyH("LEFT")
+  if btn.text.SetWordWrap then btn.text:SetWordWrap(false) end
+  local caret = btn:CreateTexture(nil, "OVERLAY")
+  caret:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
+  caret:SetSize(12, 12)
+  caret:SetPoint("RIGHT", -4, -2)
+  local menu = CreateFrame("Frame", nil, btn, "BackdropTemplate")
+  menu:SetSize(w, #entries * OPTION_H + 8)
+  menu:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 0, -2)
+  menu:SetFrameStrata("TOOLTIP")
+  menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
+    insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+  menu:SetBackdropColor(0.055, 0.05, 0.043, 0.99)
+  menu:SetBackdropBorderColor(0.57, 0.43, 0.20, 1)
+  menu:Hide()
+  menu.options = {}
+  for i, e in ipairs(entries) do
+    local b = CreateFrame("Button", nil, menu)
+    b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * OPTION_H)
+    b:SetPoint("TOPRIGHT", -4, -4 - (i - 1) * OPTION_H)
+    b:SetHeight(OPTION_H)
+    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    b.text = Label(b, e.text, "GameFontHighlightSmall")
+    b.text:SetPoint("LEFT", 8, 0)
+    b.label = e.text
+    b.value = e.value
+    b[field] = e.value
+    b:SetScript("OnClick", function(self)
+      menu:Hide()
+      onPick(self.value)
+    end)
+    menu.options[#menu.options + 1] = b
+  end
+  btn.menu = menu
+  btn:SetScript("OnClick", function() menu:SetShown(not menu:IsShown()) end)
+  btn:SetScript("OnHide", function() menu:Hide() end)
+  btn:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(tipTitle)
+    GameTooltip:AddLine(self.tipBody or tipBody, 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return btn, menu
+end
+
+-- Pone lo elegido en un desplegable: su texto en el botón y esa opción en dorado
+local function SetDropdown(btn, value)
+  local text
+  for _, b in ipairs(btn.menu.options) do
+    local on = b.value == value
+    if on then text = b.label end
+    b.text:SetText(on and (GOLD .. b.label .. "|r") or b.label)
+  end
+  btn.text:SetText(text or "")
+end
+FarmUI.SetDropdown = SetDropdown
+
+-- «[icono] Sacerdote»: una clase en el desplegable, con su icono y su color
+function FarmUI.ClassLabel(class)
+  return FarmUI.ClassIconText(class, 14) .. " " .. FarmUI.ClassColor(class) .. FarmUI.ClassName(class) .. "|r"
+end
+
+-- Los sitios del desplegable (farm-filters): false = todos, "open" = mundo abierto, "dungeon" = mazmorras
+FarmUI.PLACES = { false, "open", "dungeon" }
+function FarmUI.PlaceName(place)
+  if place == "open" then return L["Mundo abierto"] end
+  if place == "dungeon" then return L["Mazmorras"] end
+  return L["Todos los sitios"]
+end
+
+-- La caja de buscar objeto (farm-filters): fondo oscuro con borde dorado como los desplegables, la
+-- lupa a la izquierda, «Buscar objeto…» en gris mientras está vacía y una ✕ para vaciarla. Cada
+-- letra vuelve a pintar las tarjetas
+function FarmUI.SearchBox(bar)
+  local Label = ES.UI.Label
+  local box = CreateFrame("EditBox", nil, bar, "BackdropTemplate")
+  box:SetHeight(DROP_H)
+  Backdrop(box, 0.06, 0.05, 0.04, 0.95)
+  box:SetAutoFocus(false)
+  box:SetFontObject(ChatFontNormal or GameFontHighlightSmall)
+  box:SetTextInsets(24, 22, 0, 0)
+  box:SetMaxLetters(40)
+  box.glass = box:CreateTexture(nil, "OVERLAY")
+  box.glass:SetTexture("Interface\\Common\\UI-Searchbox-Icon")
+  box.glass:SetSize(14, 14)
+  box.glass:SetPoint("LEFT", 7, -1)
+  box.glass:SetVertexColor(0.85, 0.72, 0.45, 1)
+  box.hint = Label(box, L["Buscar objeto…"], "GameFontDisableSmall")
+  box.hint:SetPoint("LEFT", 24, 0)
+  box.clear = CreateFrame("Button", nil, box)
+  box.clear:SetSize(16, 16)
+  box.clear:SetPoint("RIGHT", -4, 0)
+  box.clear.text = Label(box.clear, "|cffb0a080×|r", "GameFontNormal")
+  box.clear.text:SetPoint("CENTER", 0, 1)
+  box.clear:SetScript("OnClick", function()
+    box:SetText("")
+    box:ClearFocus()
+  end)
+  box.clear:Hide()
+  box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
+  box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+  box:SetScript("OnEditFocusGained", function(self) self:SetBackdropBorderColor(1, 0.82, 0.25, 1) end)
+  box:SetScript("OnEditFocusLost", function(self) self:SetBackdropBorderColor(0.52, 0.38, 0.17, 1) end)
+  box:SetScript("OnTextChanged", function(self)
+    local text = self:GetText() or ""
+    self.hint:SetShown(text == "")
+    self.clear:SetShown(text ~= "")
+    if (view.search or "") == text then return end
+    view.search = text ~= "" and text or nil
+    ES:RenderFarm()
+  end)
+  box:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:AddLine(L["Buscar objeto"])
+    GameTooltip:AddLine(L["Escribe parte de su nombre: quedan los spots donde cae."], 0.8, 0.8, 0.8, true)
+    GameTooltip:Show()
+  end)
+  box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  return box
+end
+
+-- La clase del filtro (farm-filters): la elegida; sin elegir, la de tu personaje si los farmeos traen
+-- clase (con una app de antes no la trae ninguno: todas). nil = todas
+-- (Bruno 12-19: «el filtro de las clases no funciona»: con la app de antes ningún farmeo trae clase y
+-- elegir una escondía todos los spots) Sin clases en el archivo, el filtro no quita nada
+function FarmUI.Class()
+  if view.class == "all" or not FarmData.HasClasses() then return nil end
+  if view.class then return view.class end
+  local mine
+  if UnitClass then mine = select(2, UnitClass("player")) end
+  if FarmData.IsClass(mine) then return mine end
+  return nil
+end
+
 -- La barra de arriba de las tarjetas: las dos vistas y el filtro por actividad
 local function CreateDash(page)
   local Label = ES.UI.Label
@@ -1098,7 +1399,7 @@ local function CreateDash(page)
   dash.filters = {}
   local acts = { false }
   for _, a in ipairs(Farm.ACTIVITIES) do acts[#acts + 1] = a end
-  acts[#acts + 1] = FarmUI.DUNGEON -- (farm-dungeons) la categoría «Mazmorra», al final
+  -- ((farm-filters) la «Mazmorra» de farm-dungeons ya no va aquí: es el desplegable Sitio)
   for i = #acts, 1, -1 do
     local b = FilterButton(dash, acts[i] or nil, function(self)
       view.activity = self.activity
@@ -1108,111 +1409,38 @@ local function CreateDash(page)
     if right then b:SetPoint("RIGHT", right, "LEFT", -FarmUI.FILTER_GAP, 0) else b:SetPoint("TOPRIGHT", dash, "TOPRIGHT", 0, 0) end
     dash.filters[#dash.filters + 1] = b
   end
-  -- El tramo de nivel (farm-level-range): un selector «Niveles 51-60 ▾» que empieza en el de tu
-  -- nivel (UnitLevel); clic, un menú con «Todos los niveles» y los 6 tramos. Solo en Spots de farmeo
-  local level = CreateFrame("Button", nil, dash, "BackdropTemplate")
-  dash.level = level
-  level:SetSize(122, 20)
-  level:SetPoint("RIGHT", dash.filters[#dash.filters], "LEFT", -FarmUI.LEVEL_GAP, 0)
-  Backdrop(level, 0.10, 0.08, 0.05, 0.9)
-  level:SetBackdropBorderColor(0.52, 0.38, 0.17, 1)
-  level:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-  level.text = Label(level, "", "GameFontHighlightSmall")
-  level.text:SetPoint("LEFT", 8, 0)
-  level.text:SetPoint("RIGHT", -18, 0)
-  level.text:SetJustifyH("LEFT")
-  local caret = level:CreateTexture(nil, "OVERLAY")
-  caret:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
-  caret:SetSize(12, 12)
-  caret:SetPoint("RIGHT", -4, -2)
-  local menu = CreateFrame("Frame", nil, level, "BackdropTemplate")
-  dash.levelMenu = menu
-  menu:SetSize(122, (#FarmData.BRACKETS + 1) * 20 + 8)
-  menu:SetPoint("TOPLEFT", level, "BOTTOMLEFT", 0, -2)
-  menu:SetFrameStrata("TOOLTIP")
-  menu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
-    insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-  menu:SetBackdropColor(0.055, 0.05, 0.043, 0.99)
-  menu:SetBackdropBorderColor(0.57, 0.43, 0.20, 1)
-  menu:Hide()
-  menu.options = {}
-  for i = 0, #FarmData.BRACKETS do
-    local b = CreateFrame("Button", nil, menu)
-    b:SetPoint("TOPLEFT", 4, -4 - i * 20)
-    b:SetPoint("TOPRIGHT", -4, -4 - i * 20)
-    b:SetHeight(20)
-    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    b.text = Label(b, FarmUI.BracketName(i), "GameFontHighlightSmall")
-    b.text:SetPoint("LEFT", 8, 0)
-    b.bracket = i
-    b:SetScript("OnClick", function(self)
-      view.bracket = self.bracket
-      menu:Hide()
-      ES:RenderFarm()
-    end)
-    menu.options[#menu.options + 1] = b
-  end
-  level:SetScript("OnClick", function() menu:SetShown(not menu:IsShown()) end)
-  level:SetScript("OnHide", function() menu:Hide() end)
-  level:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine(L["Nivel del spot"])
-    GameTooltip:AddLine(L["El de quienes lo farmean. Empieza en el tuyo."], 0.8, 0.8, 0.8, true)
-    GameTooltip:Show()
-  end)
-  level:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- El orden (farm-sort-spots, Bruno 12-17): un solo selector como el de nivel, «Más oro por hora ▾»
-  -- o «Más recientes». En las dos vistas; a la izquierda del de nivel (o de los filtros, en Mis farmeos)
-  local SORT_W = 104
-  local sort = CreateFrame("Button", nil, dash, "BackdropTemplate")
-  dash.sort = sort
-  sort:SetSize(SORT_W, 20)
-  Backdrop(sort, 0.10, 0.08, 0.05, 0.9)
-  sort:SetBackdropBorderColor(0.52, 0.38, 0.17, 1)
-  sort:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-  sort.text = Label(sort, "", "GameFontHighlightSmall")
-  sort.text:SetPoint("LEFT", 8, 0)
-  sort.text:SetPoint("RIGHT", -18, 0)
-  sort.text:SetJustifyH("LEFT")
-  local sortCaret = sort:CreateTexture(nil, "OVERLAY")
-  sortCaret:SetTexture("Interface\\Buttons\\Arrow-Down-Up")
-  sortCaret:SetSize(12, 12)
-  sortCaret:SetPoint("RIGHT", -4, -2)
-  local sortMenu = CreateFrame("Frame", nil, sort, "BackdropTemplate")
-  dash.sortMenu = sortMenu
-  sortMenu:SetSize(SORT_W, #FarmUI.SORTS * 20 + 8)
-  sortMenu:SetPoint("TOPLEFT", sort, "BOTTOMLEFT", 0, -2)
-  sortMenu:SetFrameStrata("TOOLTIP")
-  sortMenu:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
-    insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-  sortMenu:SetBackdropColor(0.055, 0.05, 0.043, 0.99)
-  sortMenu:SetBackdropBorderColor(0.57, 0.43, 0.20, 1)
-  sortMenu:Hide()
-  sortMenu.options = {}
-  for i, key in ipairs(FarmUI.SORTS) do
-    local b = CreateFrame("Button", nil, sortMenu)
-    b:SetPoint("TOPLEFT", 4, -4 - (i - 1) * 20)
-    b:SetPoint("TOPRIGHT", -4, -4 - (i - 1) * 20)
-    b:SetHeight(20)
-    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    b.text = Label(b, FarmUI.SortName(key), "GameFontHighlightSmall")
-    b.text:SetPoint("LEFT", 8, 0)
-    b.sort = key
-    b:SetScript("OnClick", function(self)
-      sortMenu:Hide()
-      FarmUI.SetSort(self.sort)
-    end)
-    sortMenu.options[#sortMenu.options + 1] = b
-  end
-  sort:SetScript("OnClick", function() sortMenu:SetShown(not sortMenu:IsShown()) end)
-  sort:SetScript("OnHide", function() sortMenu:Hide() end)
-  sort:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:AddLine(L["Orden"])
-    GameTooltip:AddLine(L["Primero el que más oro da por hora, o el farmeo más reciente."], 0.8, 0.8, 0.8, true)
-    GameTooltip:Show()
-  end)
-  sort:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- (farm-filters, Bruno 12-19: «más filtros» y «mira que la UI quede bonita») La segunda fila: a la
+  -- izquierda, buscar un objeto; a la derecha, los desplegables, todos iguales: Clase, Sitio, Nivel y
+  -- Orden (RenderDash los coloca: en Mis farmeos no hay ni Clase ni Nivel)
+  dash.search = FarmUI.SearchBox(dash)
+  -- La clase (farm-filters): «Todas las clases» y las 9, con su icono y su nombre en tu idioma
+  local classes = { { value = false, text = L["Todas las clases"] } }
+  for _, c in ipairs(FarmData.CLASSES) do classes[#classes + 1] = { value = c, text = FarmUI.ClassLabel(c) } end
+  dash.class, dash.classMenu = Dropdown(dash, FarmUI.CLASS_W, classes, "class", function(v)
+    view.class = v or "all"
+    ES:RenderFarm()
+  end, L["Clase"], L["Los spots que ha farmeado esa clase. Empieza en la tuya."])
+  -- El sitio (farm-filters): todos, mundo abierto o mazmorras
+  local places = {}
+  for _, p in ipairs(FarmUI.PLACES) do places[#places + 1] = { value = p, text = FarmUI.PlaceName(p) } end
+  dash.place, dash.placeMenu = Dropdown(dash, FarmUI.PLACE_W, places, "place", function(v)
+    view.place = v or nil
+    ES:RenderFarm()
+  end, L["Sitio"], L["En el mundo abierto o dentro de una mazmorra."])
+  -- El tramo de nivel (farm-level-range): «Niveles 51-60 ▾» que empieza en el de tu nivel
+  -- (UnitLevel); con «Todos los niveles» y los 6 tramos. Solo en Spots de farmeo
+  local brackets = {}
+  for i = 0, #FarmData.BRACKETS do brackets[#brackets + 1] = { value = i, text = FarmUI.BracketName(i) } end
+  dash.level, dash.levelMenu = Dropdown(dash, FarmUI.LEVEL_W, brackets, "bracket", function(v)
+    view.bracket = v
+    ES:RenderFarm()
+  end, L["Nivel del spot"], L["El de quienes lo farmean. Empieza en el tuyo."])
+  -- El orden (farm-sort-spots, Bruno 12-17): «Más oro» o «Recientes». En las dos vistas
+  local sorts = {}
+  for _, key in ipairs(FarmUI.SORTS) do sorts[#sorts + 1] = { value = key, text = FarmUI.SortName(key) } end
+  dash.sort, dash.sortMenu = Dropdown(dash, FarmUI.SORT_W, sorts, "sort", function(v)
+    FarmUI.SetSort(v)
+  end, L["Orden"], L["Primero el que más oro da por hora, o el farmeo más reciente."])
   dash.cards = {}
   dash.empty = CreateFrame("Frame", nil, dash, "BackdropTemplate")
   Backdrop(dash.empty, 0.13, 0.10, 0.07, 0.9)
@@ -1244,13 +1472,31 @@ local function RenderDash(page, spots, counts)
     b:SetBackdropBorderColor(on and 1 or 0.52, on and 0.82 or 0.38, on and 0.25 or 0.17, 1)
     if on then b.text:SetTextColor(1, 1, 1) else b.text:SetTextColor(0.6, 0.6, 0.6) end
   end
-  if mine then dash.level:Hide() else dash.level:Show() end
-  dash.level.text:SetText(FarmUI.BracketName(FarmUI.Bracket()))
-  -- (el orden, pegado a lo que tenga a su derecha: sin hueco cuando no hay selector de nivel)
-  dash.sort.text:SetText(FarmUI.SortName(view.sort))
-  dash.sort:ClearAllPoints()
-  if mine then dash.sort:SetPoint("RIGHT", dash.filters[#dash.filters], "LEFT", -FarmUI.LEVEL_GAP, 0)
-  else dash.sort:SetPoint("RIGHT", dash.level, "LEFT", -6, 0) end
+  -- (farm-filters) La segunda fila: de derecha a izquierda Orden, Nivel, Sitio y Clase (en Mis
+  -- farmeos, sin Nivel ni Clase), y buscar ocupa lo que queda a la izquierda
+  SetDropdown(dash.class, FarmUI.Class() or false)
+  -- Sin clases en los farmeos (la app de antes no las manda), la clase está apagada y lo dice
+  local hasClasses = FarmData.HasClasses()
+  dash.class:SetEnabled(hasClasses)
+  if hasClasses then dash.class.text:SetTextColor(1, 1, 1) else dash.class.text:SetTextColor(0.5, 0.5, 0.5) end
+  dash.class.tipBody = not hasClasses and L["Los farmeos de la comunidad aún no dicen su clase: llegará con la próxima versión de la app."] or nil
+  if not hasClasses then dash.classMenu:Hide() end
+  SetDropdown(dash.place, view.place or false)
+  SetDropdown(dash.level, FarmUI.Bracket())
+  SetDropdown(dash.sort, view.sort or false)
+  local row = mine and { dash.sort, dash.place } or { dash.sort, dash.level, dash.place, dash.class }
+  for _, d in ipairs({ dash.class, dash.place, dash.level, dash.sort }) do d:Hide() d:ClearAllPoints() end
+  local right
+  for _, d in ipairs(row) do
+    if right then d:SetPoint("RIGHT", right, "LEFT", -FarmUI.DROP_GAP, 0)
+    else d:SetPoint("TOPRIGHT", dash, "TOPRIGHT", 0, -ROW2_Y) end
+    d:Show()
+    right = d
+  end
+  dash.search:ClearAllPoints()
+  dash.search:SetPoint("TOPLEFT", dash, "TOPLEFT", 0, -ROW2_Y)
+  dash.search:SetPoint("RIGHT", right, "LEFT", -10, 0)
+  if (dash.search:GetText() or "") ~= (view.search or "") then dash.search:SetText(view.search or "") end
   for _, b in ipairs(dash.filters) do
     local on = b.activity == view.activity
     b:SetBackdropBorderColor(on and 1 or 0.52, on and 0.82 or 0.38, on and 0.25 or 0.17, 1)
@@ -1281,7 +1527,17 @@ local function RenderDash(page, spots, counts)
     local text
     -- (los quita tu nivel: sin él sí habría)
     local range = FarmUI.LevelRange()
-    if range and not mine and #FarmData.Spots({ source = "community", activity = view.activity }) > 0 then
+    local class = not mine and FarmUI.Class() or nil
+    local search = FarmData.SearchText(view.search)
+    if search then
+      -- (farm-filters) lo quita la búsqueda
+      text = string.format(L["Ningún spot donde caiga «%s» con estos filtros."], view.search)
+    elseif class and #FarmData.Spots({ source = "community", activity = view.activity, range = range, place = view.place }) > 0 then
+      -- (farm-filters) los quita la clase: sin ella sí habría
+      text = string.format(L["Ningún spot de %s con estos filtros. Prueba con «Todas las clases»."], FarmUI.ClassName(class))
+    elseif view.place == "dungeon" and #FarmData.Spots({ source = mine and "own" or "community", place = "dungeon" }) == 0 then
+      text = L["Ningún spot de mazmorra todavía."]
+    elseif range and not mine and #FarmData.Spots({ source = "community", activity = view.activity, class = class, place = view.place }) > 0 then
       text = string.format(L["Ningún spot de niveles %d-%d con estos filtros."], range[1], range[2])
     elseif view.activity then
       text = L["Ningún spot de esta actividad todavía."]
@@ -1823,7 +2079,7 @@ local function CreateDetail(page)
   d.tags:SetWordWrap(false)
   -- El mapa
   d.map = CreateFrame("Frame", nil, d, "BackdropTemplate")
-  d.map:SetPoint("TOPLEFT", 0, -(BAR_H + 8))
+  d.map:SetPoint("TOPLEFT", 0, -(HEAD_H + 8))
   d.map:SetSize(MAP_W + 8, MAP_H + 8)
   Backdrop(d.map, 0.05, 0.04, 0.03, 1)
   d.art = CreateFrame("Frame", nil, d.map)
@@ -2240,14 +2496,14 @@ function FarmUI.SmallTiles(d, model)
     local tip = run and run.perHourThen and string.format(L["hoy vale %s"], PerHourText(run.perHour)) or nil
     out[#out + 1] = { d.tileBest, L["Mejor farmeo"], Short(s.best), run and FarmUI.SampleDay(run.day) or "", tip }
   end
-  if (fg.moneyPerHour or 0) > 0 then out[#out + 1] = { d.tileMoney, L["Dinero suelto"], Short(fg.moneyPerHour), L["por hora"] } end
+  if (fg.moneyPerHour or 0) > 0 then out[#out + 1] = { d.tileMoney, L["Monedas recogidas"], Short(fg.moneyPerHour), L["por hora"] } end
   if fg.rarePerHour then out[#out + 1] = { d.tileRare, L["En raros"], Short(fg.rarePerHour), L["ya sumados"] } end
   return out
 end
 
 local function PaintFigures(d, model)
   local fg, s = model.figures, model.samples
-  local top = BAR_H + 10
+  local top = HEAD_H + 10
   local colW = ES.UI.LIST_WIDTH - d.figX - 4
   d.tileAvg:Hide()
   for _, t in ipairs(d.smallTiles) do t:Hide() end
@@ -2486,7 +2742,7 @@ local function PaintLoot(d, model, top)
       GameTooltip:AddLine(L["Unidades que salen por cada despojo, de los farmeos publicados o de tus sesiones. Una pila de varias cuenta varias veces, hasta 100 %."], 1, 1, 1, true)
       GameTooltip:AddLine(" ")
     end
-    GameTooltip:AddLine(L["Raros: objetos que salieron una sola vez en todo el farmeo. Cuentan en el oro por hora, pero se marcan porque pueden haber caído por suerte."] .. " " .. L["Sus cifras pueden cambiar mucho."], 0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine(L["Raros: objetos que salieron una sola vez en todo el farmeo y valen al menos la quinta parte de lo que da. Cuentan en el oro por hora, pero se marcan porque pueden haber caído por suerte."] .. " " .. L["Sus cifras pueden cambiar mucho."], 0.8, 0.8, 0.8, true)
     GameTooltip:Show()
   end
   y = y + PANEL_HEAD
@@ -2585,7 +2841,7 @@ local function PaintLoot(d, model, top)
   end
   if #model.items == 0 then
     head:Hide()
-    d.lootTitle:SetText(L["Lo que cae"] .. GREY .. "  " .. L["Solo dinero suelto"] .. "|r")
+    d.lootTitle:SetText(L["Lo que cae"] .. GREY .. "  " .. L["Solo monedas recogidas"] .. "|r")
     y = PANEL_BAND + 2
   else
     head:Show()
@@ -2741,7 +2997,11 @@ end
 
 -- La línea de datos de un farmeo del visor: día · Nv L · duración · oro por hora
 function FarmUI.RunInfo(r)
-  local parts = { FarmUI.SampleDay(r.day) }
+  local parts = {}
+  -- (farm-filters) primero quién lo firma: icono y nombre de su clase y el del personaje
+  local sign = FarmUI.RunSignature(r)
+  if sign then parts[1] = sign end
+  parts[#parts + 1] = FarmUI.SampleDay(r.day)
   -- (tus sesiones de antes pueden no saber el nivel)
   if (tonumber(r.level) or 0) >= 1 then parts[#parts + 1] = string.format(L["Nv %s"], tostring(r.level)) end
   parts[#parts + 1] = Span(r.seconds)
@@ -2764,6 +3024,25 @@ function FarmUI.RunLoot(r)
   for _, it in ipairs(r.items) do out[#out + 1] = it end
   if (r.moneyPerHour or 0) > 0 then out[#out + 1] = { money = true, value = r.moneyPerHour, worth = r.money } end
   return out
+end
+
+-- (farm-run-total, Bruno 12-20) Lo que ganó un farmeo en total (cobre): las monedas más lo que
+-- vale todo lo que cayó (el `worth` de cada objeto). El mismo que la web (runTotal)
+function FarmUI.RunTotal(r)
+  local total = tonumber(r.money) or 0
+  for _, it in ipairs(r.items or {}) do
+    local w = tonumber(it.worth) or 0
+    if w > 0 then total = total + w end
+  end
+  return math.floor(total + 0.5)
+end
+
+-- La ayuda de «Monedas recogidas» (farm-run-total)
+local function MoneyTip(self)
+  GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+  GameTooltip:AddLine(L["Monedas recogidas"])
+  GameTooltip:AddLine(L["Las monedas que soltaron los bichos y los cofres"], 1, 1, 1, true)
+  GameTooltip:Show()
 end
 
 -- Una cantidad de la tabla del visor: entera, con separador de miles si lo hay
@@ -2866,12 +3145,12 @@ local function PaintRuns(d, model, y, pending)
     PlaceCols(row, cols)
     if it.money then
       row.icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
-      row.cols[1]:SetText(L["Dinero suelto"])
+      row.cols[1]:SetText(L["Monedas recogidas"])
       row.cols[2]:SetText(GREY .. "—|r")
       row.cols[3]:SetText(MoneyNum(it.value))
       row.cols[6]:SetText("")
       row.itemID = nil
-      row.tooltip = nil
+      row.tooltip = MoneyTip
     else
       local name, _, missing = ES.UI.ItemLabel(it.itemID, "#" .. it.itemID)
       if missing then pending[#pending + 1] = it.itemID end
@@ -2894,6 +3173,36 @@ local function PaintRuns(d, model, y, pending)
   for i = #rows + 1, #d.runRows do
     d.runRows[i].itemID = nil
     d.runRows[i]:Hide()
+  end
+  -- (farm-run-total, Bruno 12-20) «Total» al final: el oro por hora del farmeo (el de su línea)
+  -- y lo que ganó en total, en dorado y con una raya encima. Sin filas, nada
+  d.runTotals = d.runTotals or {}
+  local total = DetailRow(box, d.runTotals, 1)
+  if #rows > 0 then
+    total:SetSize(rw, PANEL_ROW)
+    total:ClearAllPoints()
+    total:SetPoint("TOPLEFT", box, "TOPLEFT", 4, -inner)
+    PlaceCols(total, cols)
+    total.icon:Hide()
+    total.bg:SetColorTexture(1, 1, 1, 0)
+    if not total.line then
+      total.line = total:CreateTexture(nil, "BORDER")
+      total.line:SetHeight(1)
+      total.line:SetColorTexture(0.79, 0.64, 0.29, 0.5)
+      total.line:SetPoint("TOPLEFT", total, "TOPLEFT", 0, 0)
+      total.line:SetPoint("TOPRIGHT", total, "TOPRIGHT", 0, 0)
+    end
+    total.cols[1]:SetText(GOLD .. L["Total"] .. "|r")
+    total.cols[2]:SetText("")
+    total.cols[3]:SetText(MoneyNum(r.perHour))
+    total.cols[4]:SetText(ES.Money(FarmUI.RunTotal(r)))
+    total.cols[6]:SetText("")
+    total.itemID = nil
+    total.tooltip = nil
+    total:Show()
+    inner = inner + PANEL_ROW
+  else
+    total:Hide()
   end
   if #rows == 0 then head:Hide() end
   inner = inner + 6
@@ -2977,7 +3286,7 @@ local function RenderDetail(page, model)
   figH = PaintNote(d, model, figH)
   -- Junto al mapa (elevate-farm-ui): las cifras, la nota y, si caben enteras sin pasar del
   -- mapa, las criaturas. La tabla ya no va aquí: a todo el ancho, debajo
-  local mapBottom = BAR_H + 8 + MAP_H + 8
+  local mapBottom = HEAD_H + 8 + MAP_H + 8
   local colY = figH
   local colW = ES.UI.LIST_WIDTH - d.figX - 4
   local mobsInCol = colY + 8 + FarmUI.MobPanelHeight(model) <= mapBottom
@@ -3839,7 +4148,7 @@ local function RenderList(p, sum)
   end
   -- El dinero suelto, la última fila (farm-panel-essentials: antes, «Dinero despojado» aparte)
   if (sum.money or 0) > 0 then
-    lines[#lines + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_01", title = L["Dinero suelto"], count = "",
+    lines[#lines + 1] = { icon = "Interface\\Icons\\INV_Misc_Coin_01", title = L["Monedas recogidas"], count = "",
       value = ES.Money(math.floor(sum.money + 0.5)) }
   end
   p.lines = lines
